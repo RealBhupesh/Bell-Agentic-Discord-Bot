@@ -24,6 +24,9 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 import message_wipe
+from features import EXTENSIONS as FEATURE_EXTENSIONS
+from features import services as feature_services
+from features.db import Database as FeatureDatabase
 
 try:
     import yt_dlp
@@ -754,6 +757,11 @@ MUSIC_QUEUES: dict[int, deque[MusicTrack]] = defaultdict(deque)
 MUSIC_NOW_PLAYING: dict[int, MusicTrack] = {}
 MUSIC_TEXT_CHANNELS: dict[int, int] = {}
 MUSIC_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+# Extras used by features/music_extras.py: loop mode, volume, skip-past-loop flag, idle tracking.
+MUSIC_LOOP_MODE: dict[int, str] = {}
+MUSIC_VOLUME: dict[int, float] = {}
+MUSIC_SKIP_LOOP: set[int] = set()
+MUSIC_IDLE_SINCE: dict[int, float] = {}
 APP_COMMANDS_SYNCED = False
 AICRUSH_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 AICRUSH_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
@@ -15591,11 +15599,31 @@ def get_music_text_channel(guild: discord.Guild) -> discord.TextChannel | None:
 def music_after_playback(guild: discord.Guild, error: Exception | None) -> None:
     if error is not None:
         print(f"[MUSIC PLAYBACK ERROR] {error}")
-    future = asyncio.run_coroutine_threadsafe(play_next_track(guild), bot.loop)
+    future = asyncio.run_coroutine_threadsafe(_music_track_finished(guild), bot.loop)
     try:
         future.result()
     except Exception as follow_err:
         print(f"[MUSIC FOLLOWUP ERROR] {follow_err}")
+
+
+async def _music_track_finished(guild: discord.Guild) -> None:
+    """Apply loop mode for the track that just ended, then start the next one."""
+    finished = MUSIC_NOW_PLAYING.get(guild.id)
+    skipped = guild.id in MUSIC_SKIP_LOOP
+    MUSIC_SKIP_LOOP.discard(guild.id)
+    mode = MUSIC_LOOP_MODE.get(guild.id, "off")
+    if finished is not None:
+        replay = MusicTrack(
+            title=finished.title,
+            webpage_url=finished.webpage_url,
+            requested_by=finished.requested_by,
+        )
+        if mode == "track" and not skipped:
+            MUSIC_QUEUES[guild.id].appendleft(replay)
+        elif mode == "queue":
+            MUSIC_QUEUES[guild.id].append(replay)
+    MUSIC_NOW_PLAYING.pop(guild.id, None)
+    await play_next_track(guild)
 
 
 async def play_next_track(guild: discord.Guild) -> None:
@@ -15635,13 +15663,17 @@ async def play_next_track(guild: discord.Guild) -> None:
             track.webpage_url = webpage_url
             channel = get_music_text_channel(guild)
             try:
-                source = discord.FFmpegPCMAudio(
-                    stream_url,
-                    executable=FFMPEG_EXECUTABLE,
-                    **FFMPEG_OPTIONS,
+                source = discord.PCMVolumeTransformer(
+                    discord.FFmpegPCMAudio(
+                        stream_url,
+                        executable=FFMPEG_EXECUTABLE,
+                        **FFMPEG_OPTIONS,
+                    ),
+                    volume=MUSIC_VOLUME.get(guild.id, 1.0),
                 )
                 vc.play(source, after=lambda e: music_after_playback(guild, e))
                 MUSIC_NOW_PLAYING[guild.id] = track
+                MUSIC_IDLE_SINCE.pop(guild.id, None)
                 if channel is not None:
                     await channel.send(f"Now playing: **{track.title}**")
                 return
@@ -17649,6 +17681,8 @@ async def _ai_mod_apply_override_action(
 async def help_command(ctx: commands.Context) -> None:
     text = (
         f"**Prefix:** `{PREFIX}`\n"
+        f"**Server Modules:** `{PREFIX}config` shows every module's status; `{PREFIX}featurehelp [module]` lists their commands "
+        "(tickets, self-roles, logs, verification, anti-raid, giveaways, starboard, birthdays, temp VCs, minigames, tags, knowledge base, digests, image mod, music extras).\n\n"
         "**Moderation Commands**\n"
         f"`{PREFIX}pb` - Delete bot/webhook messages from the most recent 20 messages in this channel.\n"
         f"`{PREFIX}pba` - Delete all bot/webhook messages from this channel.\n"
@@ -20770,6 +20804,7 @@ async def skip_music(ctx: commands.Context) -> None:
     if not vc.is_playing() and not vc.is_paused():
         await ctx.send("Nothing is currently playing.")
         return
+    MUSIC_SKIP_LOOP.add(ctx.guild.id)
     vc.stop()
     await ctx.send("Skipped current track.")
 
@@ -23312,6 +23347,10 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
     if isinstance(error, commands.NoPrivateMessage):
         await ctx.send("This command can only be used inside a server channel.")
         return
+    if isinstance(error, commands.BotMissingPermissions):
+        missing = ", ".join(p.replace("_", " ") for p in error.missing_permissions)
+        await ctx.send(f"I am missing permission(s): `{missing}`.")
+        return
     if isinstance(error, commands.MissingRequiredArgument):
         await ctx.send(f"Missing argument: `{error.param.name}`. Use `{PREFIX}help`.")
         return
@@ -23330,6 +23369,70 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
         )
         return
     await ctx.send(f"Error: `{error}`")
+
+
+def _feature_get_cash(user_id: int) -> float:
+    return float(_business_get_user(user_id).get("cash", 0.0) or 0.0)
+
+
+def _feature_add_cash(user_id: int, delta: float) -> float:
+    user = _business_get_user(user_id)
+    user["cash"] = round(float(user.get("cash", 0.0) or 0.0) + float(delta), 2)
+    _mark_business_dirty()
+    return user["cash"]
+
+
+def _feature_get_xp(guild_id: int, user_id: int) -> int:
+    try:
+        return int(get_rank_snapshot(guild_id, user_id).get("xp", 0))
+    except Exception:
+        return 0
+
+
+def build_feature_services() -> feature_services.Services:
+    return feature_services.Services(
+        db=FeatureDatabase(os.getenv("BELL_DB_PATH", str(DATA_DIR / "bell.db"))),
+        prefix=PREFIX,
+        send_mod_log=send_mod_log,
+        ai_complete=request_ai_completion,
+        get_cash=_feature_get_cash if BUSINESS_ENABLED else None,
+        add_cash=_feature_add_cash if BUSINESS_ENABLED else None,
+        get_xp=_feature_get_xp if ENGAGEMENT_ENABLED else None,
+        run_catchup=run_catchup_for_channel,
+        music={
+            "queues": MUSIC_QUEUES,
+            "now_playing": MUSIC_NOW_PLAYING,
+            "track_cls": MusicTrack,
+            "play_next": play_next_track,
+            "ensure_voice": ensure_voice_connection,
+            "loop": MUSIC_LOOP_MODE,
+            "volume": MUSIC_VOLUME,
+            "skip_loop": MUSIC_SKIP_LOOP,
+            "idle_since": MUSIC_IDLE_SINCE,
+            "text_channels": MUSIC_TEXT_CHANNELS,
+        },
+    )
+
+
+async def _load_feature_extensions() -> None:
+    bot.bell = build_feature_services()
+    disabled = {
+        name.strip().lower()
+        for name in os.getenv("DISABLED_FEATURES", "").split(",")
+        if name.strip()
+    }
+    for extension in FEATURE_EXTENSIONS:
+        short_name = extension.rsplit(".", 1)[-1].lower()
+        if short_name in disabled:
+            print(f"[FEATURES] skipped {extension} (DISABLED_FEATURES)")
+            continue
+        try:
+            await bot.load_extension(extension)
+        except Exception as error:
+            print(f"[FEATURES] failed to load {extension}: {error!r}")
+
+
+bot.setup_hook = _load_feature_extensions
 
 
 def main() -> None:
