@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 import bell_persona
 import confessions
 import crush_guess
+import presence
 
 import agent_core
 import agent_tools
@@ -333,8 +334,9 @@ intents.presences = DISCORD_ENABLE_PRESENCE_INTENT
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 
 DATA_DIR = Path("data")
-ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
-CRUSH_STATE_FILE = DATA_DIR / "crush_guess_state.json"
+ROAST_SETTINGS_FILE = DATA_DIR / bell_persona.SETTINGS_FILENAME
+CRUSH_STATE_FILE = DATA_DIR / crush_guess.STATE_FILENAME
+PRESENCE_STATE_FILE = DATA_DIR / presence.STATE_FILENAME
 # Every JSON state document goes through the storage adapter (storage.py); these
 # are its keys. File names and formats on disk are listed in storage.AREAS.
 WARNINGS_KEY = "warnings"
@@ -16010,6 +16012,11 @@ async def on_message(message: discord.Message) -> None:
         print(f"[CONVERSATIONAL COMMAND ERROR] {error}")
 
     try:
+        await maybe_presence_reply(message)
+    except Exception as error:
+        print(f"[PRESENCE ERROR] {type(error).__name__}: {error}")
+
+    try:
         await process_event_message(message)
     except Exception as error:
         print(f"[EVENT TRACK ERROR] {error}")
@@ -22126,6 +22133,118 @@ async def crushguess_admin(ctx: commands.Context, action: str = "", channel: dis
     await target.send(crush_guess.NOTICE)
     crush_state.mark_notice_posted(ctx.guild.id)
     await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
+
+
+
+# ---- Presence: Bell joins chats on its own, sparingly (see presence.py) ----
+PRESENCE_MODEL = os.getenv("PRESENCE_MODEL", "").strip() or None
+PRESENCE_MAX_LEVEL = os.getenv("PRESENCE_MAX_LEVEL", "light").strip() or "light"
+PRESENCE_STATE = presence.PresenceState(PRESENCE_STATE_FILE)
+PRESENCE_GATE = presence.PresenceGate(
+    cooldown=float(os.getenv("PRESENCE_COOLDOWN_SECONDS", str(presence.COOLDOWN_SECONDS)) or presence.COOLDOWN_SECONDS),
+    hourly_cap=int(os.getenv("PRESENCE_HOURLY_CAP", str(presence.HOURLY_CAP)) or presence.HOURLY_CAP),
+    daily_cap=int(os.getenv("PRESENCE_DAILY_CAP", str(presence.DAILY_CAP)) or presence.DAILY_CAP),
+    chance=float(os.getenv("PRESENCE_REPLY_CHANCE", str(presence.REPLY_CHANCE)) or presence.REPLY_CHANCE),
+)
+
+
+async def maybe_presence_reply(message: discord.Message) -> bool:
+    """Maybe reply unprompted. True only if a message was sent."""
+    guild = message.guild
+    channel = message.channel
+    if guild is None or not PRESENCE_STATE.channel_enabled(guild.id, channel.id):
+        return False
+    if message.author.bot:
+        return False
+    PRESENCE_GATE.note_human_message(channel.id)
+    if PRESENCE_STATE.opted_out(guild.id, message.author.id):
+        return False
+    if not presence.worth_considering(message.content):
+        return False
+    if PRESENCE_GATE.allowed(guild.id, channel.id) is not None or not PRESENCE_GATE.roll():
+        return False
+    PRESENCE_GATE.record_check(channel.id)
+    lines: list[presence.ChatLine] = []
+    async for m in channel.history(limit=presence.CONTEXT_LINES):
+        if not m.author.bot and PRESENCE_STATE.opted_out(guild.id, m.author.id):
+            continue
+        ref = m.reference.resolved if m.reference else None
+        lines.append(presence.ChatLine(
+            author_id=m.author.id,
+            author_name=getattr(m.author, "display_name", m.author.name),
+            content=m.content or "",
+            created_at=m.created_at.timestamp(),
+            is_bot=bool(m.author.bot),
+            reply_to_author_id=ref.author.id if isinstance(ref, discord.Message) else None,
+            mention_ids=tuple(u.id for u in m.mentions),
+        ))
+    lines.reverse()
+    if not lines or lines[-1].author_id != message.author.id:
+        return False
+    if presence.is_directed_exchange(lines, bot.user.id if bot.user else 0):
+        return False
+    level = presence.effective_level(ROAST_SETTINGS.level(guild.id), PRESENCE_MAX_LEVEL)
+    system = bell_persona.build_system_prompt(
+        presence.SYSTEM_PROMPT,
+        level,
+        author_opted_out=ROAST_SETTINGS.opted_out(guild.id, message.author.id),
+        user_text=message.content,
+    )
+    raw = await request_groq_completion(
+        presence.build_messages(lines, system),
+        max_tokens=180,
+        temperature=0.8,
+        model_override=PRESENCE_MODEL,
+        include_fallback_notice=False,
+        feature="presence",
+    )
+    wants, text = presence.parse_decision(raw)
+    text = presence.vet_reply(text) if wants else None
+    if not text:
+        return False
+    PRESENCE_GATE.record(guild.id, channel.id)
+    await message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    return True
+
+
+@bot.command(name="presence")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def presence_admin_command(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&presence on|off|status [#channel]: let Bell join chats on its own in a channel."""
+    action = (action or "status").strip().lower()
+    target = channel or ctx.channel
+    if action == "on":
+        ok = PRESENCE_STATE.set_channel(ctx.guild.id, target.id, True)
+        await ctx.send(
+            f"Presence is on in {target.mention}. I may jump in now and then (about {presence.HOURLY_CAP} times an hour at most). "
+            f"`/nopresence` opts you out, `{PREFIX}presence off` turns it off."
+            + ("" if ok else " (Saving failed, so it may not survive a restart.)")
+        )
+    elif action == "off":
+        PRESENCE_STATE.set_channel(ctx.guild.id, target.id, False)
+        await ctx.send(f"Presence is off in {target.mention}.")
+    else:
+        names = ", ".join(f"<#{c}>" for c in PRESENCE_STATE.channels(ctx.guild.id)) or "none"
+        await ctx.send(f"Presence channels: {names}. Use `{PREFIX}presence on|off [#channel]`.")
+
+
+@bot.hybrid_command(name="nopresence")
+@commands.guild_only()
+async def nopresence_command(ctx: commands.Context) -> None:
+    """Opt out: Bell never joins in on your messages unprompted."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Done. I'll stay out of your messages unless you talk to me.")
+
+
+@bot.hybrid_command(name="presenceme")
+@commands.guild_only()
+async def presenceme_command(ctx: commands.Context) -> None:
+    """Undo /nopresence."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("Fine, I may jump into your messages again.")
 
 
 def main() -> None:

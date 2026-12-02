@@ -14,6 +14,8 @@ import re
 import tempfile
 from pathlib import Path
 
+SETTINGS_FILENAME = "roast_settings.json"
+
 LEVELS = ("off", "light", "roast")
 DEFAULT_LEVEL = "roast"
 
