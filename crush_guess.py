@@ -27,6 +27,8 @@ from typing import Callable
 # Groq free tier for openai/gpt-oss-120b: 30 req/min, 1K req/day, 8K tok/min,
 # 200K tok/day. One request must stay well under the per-minute token limit,
 # reasoning tokens included.
+STATE_FILENAME = "crush_guess_state.json"
+
 CHARS_PER_TOKEN = 4
 INPUT_TOKEN_BUDGET = 5000
 OUTPUT_TOKEN_CAP = 1400

@@ -342,3 +342,14 @@ own per-task cap (default 10), and nudges have a per-server daily cap (default 1
 - The Groq free-tier limits used as defaults come from Groq's public docs and have not been tested
   against the owner's key.
 - Nothing in this repository should be described as production-proven.
+
+## Presence (agentic phase 1): Bell joins chats on its own
+
+Off everywhere by default. An admin (Manage Server) turns it on per channel: `&presence on [#channel]`, `&presence off [#channel]`, `&presence status`. Members can opt out with `/nopresence` (`/presenceme` undoes it).
+
+- Bell reads the last few messages (kept in memory only, never stored) and a small Groq call decides whether it has something worth adding. Most of the time it stays silent.
+- Limits (env overridable): 30% chance per eligible message, 45 s between model checks per channel, 4 min cooldown, 5 replies per hour per channel, 40 per day per server, and quiet until 4 human messages pass after Bell speaks.
+- Skips: bots, opted-out members, short or link-only messages, sensitive topics (grief, health, abuse, self-harm), and anything that looks like a person-to-person exchange (mentions, replies to someone else, quick ping-pong).
+- Persona: uses Bell's voice but unprompted replies are capped at the `light` level (`PRESENCE_MAX_LEVEL`) so Bell does not roast people who did not talk to it. Hard limits and the reply filter still apply; a reply that fails them is dropped, not sent.
+- Replies are sent as a reply with no mentions. Only the channel allowlist and opt-outs are saved (`data/presence_state.json`).
+- Uses the existing Groq budget governor (`feature="presence"`). Needs the Message Content intent, which this bot already uses.
