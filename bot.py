@@ -23,6 +23,7 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+import bell_persona
 import message_wipe
 
 try:
@@ -398,6 +399,7 @@ BAD_WORDS_FILE = DATA_DIR / "bad_words.txt"
 ENGAGEMENT_STATE_FILE = DATA_DIR / "engagement_state.json"
 BUSINESS_STATE_FILE = DATA_DIR / "business_state.json"
 AICRUSH_STATE_FILE = DATA_DIR / "aicrush_state.json"
+ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
 ALTFINDER_STATE_FILE = DATA_DIR / "altfinder_state.json"
 SOCIALINTEL_STATE_FILE = DATA_DIR / "socialintel_state.json"
 PERSISTENCE_ERROR_LAST_TS: dict[str, float] = {}
@@ -458,6 +460,51 @@ VIBE_SYSTEM_PROMPT = (
     "Do not diagnose mental/medical conditions, do not infer protected traits, "
     "and avoid harsh labels. Mention uncertainty explicitly."
 )
+ROAST_SETTINGS = bell_persona.RoastSettings(ROAST_SETTINGS_FILE)
+
+
+async def persona_chat_reply(
+    *,
+    guild_id: int | None,
+    author_id: int,
+    mentioned_ids: list[int],
+    history: list[dict[str, str]],
+    user_text: str,
+) -> str:
+    """Conversational reply in Bell's voice, inside the persona limits."""
+    level = ROAST_SETTINGS.level(guild_id)
+    opted_out = ROAST_SETTINGS.opted_out(guild_id, author_id)
+    protected = ROAST_SETTINGS.count_opted_out(
+        guild_id, [uid for uid in mentioned_ids if uid != author_id]
+    )
+
+    async def run(use_level: str) -> str:
+        system = bell_persona.build_system_prompt(
+            AI_SYSTEM_PROMPT,
+            use_level,
+            author_opted_out=opted_out,
+            protected_mentions=protected,
+            user_text=user_text,
+        )
+        return await request_ai_completion(
+            [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}],
+            max_tokens=AI_MAX_TOKENS,
+            temperature=0.5,
+            policy_key="chat",
+        )
+
+    reply = await run(level)
+    if not bell_persona.persona_active(level, author_opted_out=opted_out, user_text=user_text):
+        return reply
+    ok, _reason = bell_persona.check_reply(reply)
+    if ok:
+        return reply
+    # One milder retry, then a canned line; a flagged reply is never sent.
+    reply = await run("light")
+    ok, _reason = bell_persona.check_reply(reply)
+    return reply if ok else bell_persona.WITHHELD
+
+
 MODEL_CACHE: set[str] = set()
 MODEL_CACHE_TS = 0.0
 MODEL_CACHE_TTL_SECONDS = 600
@@ -15204,15 +15251,14 @@ async def handle_conversational_request(message: discord.Message) -> bool:
 
     chat_key = (message.channel.id, message.author.id)
     history = CONVERSATIONAL_AI_CACHE.get(chat_key, [])[-(AI_MAX_HISTORY * 2) :]
-    ai_messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}, *history]
-    ai_messages.append({"role": "user", "content": text})
     async with message.channel.typing():
         try:
-            reply = await request_ai_completion(
-                ai_messages,
-                max_tokens=AI_MAX_TOKENS,
-                temperature=0.5,
-                policy_key="chat",
+            reply = await persona_chat_reply(
+                guild_id=message.guild.id if message.guild else None,
+                author_id=message.author.id,
+                mentioned_ids=[member.id for member in message.mentions],
+                history=history,
+                user_text=text,
             )
         except Exception as error:
             print(f"[CONVERSATIONAL AI ERROR] {error}")
@@ -18009,6 +18055,40 @@ async def aiguard_command(
         f"Usage: `{PREFIX}aiguard <on|off|status>`, `{PREFIX}aiguard layer <0-5>`, "
         f"or `{PREFIX}aiguard report <#channel|clear|status>`"
     )
+
+
+@bot.hybrid_command(name="noroast")
+@commands.guild_only()
+async def noroast_command(ctx: commands.Context) -> None:
+    """Opt out: Bell stops roasting you and won't joke about you to others."""
+    ROAST_SETTINGS.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Fine, you're off the roast list. I'll be boring to you. `roastme` undoes it.")
+
+
+@bot.hybrid_command(name="roastme")
+@commands.guild_only()
+async def roastme_command(ctx: commands.Context) -> None:
+    """Opt back in to Bell's roasts."""
+    ROAST_SETTINGS.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("Bold. You're back on the list. Don't cry about it.")
+
+
+@bot.hybrid_command(name="roastlevel")
+@commands.guild_only()
+async def roastlevel_command(ctx: commands.Context, level: str | None = None) -> None:
+    """Show or set how mean Bell is here: off, light or roast."""
+    if level is None:
+        await ctx.send(f"Roast level here: `{ROAST_SETTINGS.level(ctx.guild.id)}` (off / light / roast).")
+        return
+    if not isinstance(ctx.author, discord.Member) or not ctx.author.guild_permissions.manage_guild:
+        await ctx.send("Only people with Manage Server can change the roast level.")
+        return
+    normalized = bell_persona.normalize_level(level)
+    if not normalized:
+        await ctx.send(f"Usage: `{PREFIX}roastlevel <off|light|roast>`")
+        return
+    ROAST_SETTINGS.set_level(ctx.guild.id, normalized)
+    await ctx.send(f"Roast level set to `{normalized}`.")
 
 
 @bot.hybrid_command(name="aimodmode")
@@ -22348,16 +22428,14 @@ async def ai_command(ctx: commands.Context, *, prompt: str | None = None) -> Non
         return
 
     history = AI_CHAT_CACHE.get(ctx.channel.id, [])[-(AI_MAX_HISTORY * 2) :]
-    messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}, *history]
-    messages.append({"role": "user", "content": prompt})
-
     async with ctx.typing():
         try:
-            reply = await request_ai_completion(
-                messages,
-                max_tokens=AI_MAX_TOKENS,
-                temperature=0.5,
-                policy_key="chat",
+            reply = await persona_chat_reply(
+                guild_id=ctx.guild.id if ctx.guild else None,
+                author_id=ctx.author.id,
+                mentioned_ids=[member.id for member in ctx.message.mentions],
+                history=history,
+                user_text=prompt,
             )
         except Exception as error:
             print(f"[AI ERROR] {error}")
