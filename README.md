@@ -293,3 +293,15 @@ Depending on which commands you use:
 - Optional LLM market director can safely nudge economy values (market bias, event chance, small tax/fee shifts) within bounded ranges.
 - Optional LLM advisor adds personalized one-line strategy tips in business commands with cache to avoid lag.
 - If vibe AI times out, the bot falls back to a local heuristic narrative summary.
+
+## /crush (draft, read this first)
+
+`/crush @member` reads that member's recent chat messages (up to `CRUSH_SCAN_PER_CHANNEL` per readable channel, `CRUSH_MAX_CHANNELS` channels), counts locally who they talk to most, and sends a trimmed, pseudonymised excerpt to Groq `openai/gpt-oss-120b` (high reasoning) for a playful chemistry read and a guess at the likely crush. "Opposite gender" is only reported from the server's own gender roles, never inferred from text.
+
+- `&crushguess on [#channel]` (Manage Server) enables it and posts a one-time notice. Until then `/crush` refuses.
+- `/nocrush` opts a member out for good: their messages are never read, counted or named, and they cannot run `/crush` either. `/crushme` undoes it.
+- Chat history lives in memory for one request and is not written to disk or logs. Only opt-outs and a "notice posted" flag are saved (`data/crush_guess_state.json`).
+- Limits: 10 minute cooldown per member, `CRUSH_DAILY_CAP` runs per server per day, input trimmed to about 5K tokens to fit the Groq free tier (8K tokens/min).
+- Results are framed as a guess from chat patterns, not anyone's real feelings.
+
+**Discord policy risk, in plain words.** The Discord Developer Policy says not to use API data to "profile Discord users, their identities, or their relationships with other users", and also restricts mining message content and using it for AI training. `/crush` profiles who a user talks to and guesses at their relationships, so it falls squarely under that rule. Discord can take action against the bot or its application, including removal. The bot owner knows this and chose to ship it anyway. Message Content intent review (if the bot is verified) is the most likely place this gets noticed. Groq's terms also apply to what is sent to them. To lower the risk, leave `&crushguess on` off in servers you don't control.
