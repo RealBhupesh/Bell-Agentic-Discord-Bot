@@ -27,6 +27,9 @@ import bell_persona
 import confessions
 import crush_guess
 import presence
+import bell_birthdays
+import bell_memory
+import bell_verdict
 
 import agent_core
 import agent_tools
@@ -337,6 +340,8 @@ DATA_DIR = Path("data")
 ROAST_SETTINGS_FILE = DATA_DIR / bell_persona.SETTINGS_FILENAME
 CRUSH_STATE_FILE = DATA_DIR / crush_guess.STATE_FILENAME
 PRESENCE_STATE_FILE = DATA_DIR / presence.STATE_FILENAME
+MEMORY_STATE_FILE = DATA_DIR / bell_memory.STATE_FILENAME
+BIRTHDAY_STATE_FILE = DATA_DIR / bell_birthdays.STATE_FILENAME
 # Every JSON state document goes through the storage adapter (storage.py); these
 # are its keys. File names and formats on disk are listed in storage.AREAS.
 WARNINGS_KEY = "warnings"
@@ -438,6 +443,10 @@ async def persona_chat_reply(
             protected_mentions=protected,
             user_text=user_text,
         )
+        if guild_id is not None and not opted_out:
+            notes = MEMORY_STORE.prompt_block(guild_id, author_id)
+            if notes:
+                system = f"{system}\n\n{notes}"
         return await request_ai_completion(
             [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}],
             max_tokens=AI_MAX_TOKENS,
@@ -15657,6 +15666,14 @@ async def business_tick_loop() -> None:
         print(f"[BUSINESS TICK ERROR] {error}")
 
 
+@tasks.loop(minutes=10.0)
+async def birthday_loop() -> None:
+    try:
+        await run_birthday_tick()
+    except Exception as error:
+        print(f"[BIRTHDAY ERROR] {error}")
+
+
 @tasks.loop(minutes=3.0)
 async def threadrevive_proactive_loop() -> None:
     try:
@@ -15788,6 +15805,8 @@ async def on_ready() -> None:
                     _altfinder_sync_presence_snapshot(row, member, increment_history=False)
             except Exception as error:
                 print(f"[ALTFINDER PRESENCE BOOTSTRAP ERROR] guild={guild.id} error={error}")
+    if not birthday_loop.is_running():
+        birthday_loop.start()
     if THREADREVIVE_PROACTIVE_ENABLED and not threadrevive_proactive_loop.is_running():
         threadrevive_proactive_loop.start()
     if BUSINESS_ENABLED:
@@ -22190,6 +22209,9 @@ async def maybe_presence_reply(message: discord.Message) -> bool:
         author_opted_out=ROAST_SETTINGS.opted_out(guild.id, message.author.id),
         user_text=message.content,
     )
+    notes = MEMORY_STORE.prompt_block(guild.id, message.author.id)
+    if notes and not ROAST_SETTINGS.opted_out(guild.id, message.author.id):
+        system = f"{system}\n\n{notes}"
     raw = await request_groq_completion(
         presence.build_messages(lines, system),
         max_tokens=180,
@@ -22245,6 +22267,193 @@ async def presenceme_command(ctx: commands.Context) -> None:
     """Undo /nopresence."""
     PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, False)
     await ctx.send("Fine, I may jump into your messages again.")
+
+
+MEMORY_STORE = bell_memory.MemoryStore(MEMORY_STATE_FILE)
+BIRTHDAY_STORE = bell_birthdays.BirthdayStore(BIRTHDAY_STATE_FILE)
+BIRTHDAY_UTC_OFFSET_MINUTES = int(os.getenv("BIRTHDAY_UTC_OFFSET_MINUTES", "330") or 330)
+VERDICT_COOLDOWN_SECONDS = 60.0
+VERDICT_LAST_USE: dict[int, float] = {}
+
+
+def birthday_today():
+    shifted = datetime.now(timezone.utc) + timedelta(minutes=BIRTHDAY_UTC_OFFSET_MINUTES)
+    return shifted.date()
+
+
+async def run_birthday_tick() -> None:
+    today = birthday_today()
+    for guild in bot.guilds:
+        channel_id = BIRTHDAY_STORE.channel(guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            continue
+        for index, user_id in enumerate(BIRTHDAY_STORE.due(guild.id, today)):
+            if guild.get_member(user_id) is None:
+                continue
+            try:
+                await channel.send(
+                    bell_birthdays.wish_for(user_id, user_id + today.year),
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+            except discord.HTTPException as error:
+                print(f"[BIRTHDAY SEND ERROR] guild={guild.id} error={error}")
+                continue
+            BIRTHDAY_STORE.mark_announced(guild.id, user_id, today.year)
+
+
+@bot.hybrid_command(name="remember")
+@commands.guild_only()
+async def remember_command(ctx: commands.Context, *, text: str = "") -> None:
+    """Tell Bell something about you to remember, like a team you support."""
+    _ok, message = MEMORY_STORE.add(ctx.guild.id, ctx.author.id, text)
+    await ctx.send(message, ephemeral=True) if ctx.interaction else await ctx.send(message)
+
+
+@bot.hybrid_command(name="whatdoyouknow")
+@commands.guild_only()
+async def whatdoyouknow_command(ctx: commands.Context) -> None:
+    """See everything Bell remembers about you (only you can see it)."""
+    text = MEMORY_STORE.render(ctx.guild.id, ctx.author.id)
+    if ctx.interaction:
+        await ctx.send(text, ephemeral=True)
+    else:
+        try:
+            await ctx.author.send(text)
+            await ctx.send("Sent you a DM.")
+        except discord.HTTPException:
+            await ctx.send("I can't DM you. Use the slash command `/whatdoyouknow` instead.")
+
+
+@bot.hybrid_command(name="forget")
+@commands.guild_only()
+async def forget_command(ctx: commands.Context, number: int) -> None:
+    """Remove one remembered note by its number."""
+    done = MEMORY_STORE.forget_one(ctx.guild.id, ctx.author.id, number)
+    text = "Gone." if done else "No note with that number."
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_command(name="forgetme")
+@commands.guild_only()
+async def forgetme_command(ctx: commands.Context) -> None:
+    """Make Bell forget everything you told it."""
+    count = MEMORY_STORE.forget_all(ctx.guild.id, ctx.author.id)
+    text = f"Wiped {count} note(s). Who are you again?"
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_group(name="birthday", invoke_without_command=True)
+@commands.guild_only()
+async def birthday_group(ctx: commands.Context) -> None:
+    """Birthdays: /birthday set <day month>, /birthday clear, /birthday list."""
+    mine = BIRTHDAY_STORE.get(ctx.guild.id, ctx.author.id)
+    when = f"{mine[0]} {bell_birthdays.calendar.month_name[mine[1]]}" if mine else "not set"
+    await ctx.send(f"Your birthday: {when}. Use `birthday set 14 mar`, `birthday clear` or `birthday list`.")
+
+
+@birthday_group.command(name="set")
+@commands.guild_only()
+async def birthday_set_command(ctx: commands.Context, *, when: str) -> None:
+    """Set your birthday, day first (e.g. 14 mar). No year needed."""
+    parsed = bell_birthdays.parse_day_month(when)
+    if parsed is None:
+        await ctx.send("I couldn't read that. Try `14 mar` or `14/03` (day first).")
+        return
+    BIRTHDAY_STORE.set_birthday(ctx.guild.id, ctx.author.id, *parsed)
+    await ctx.send(f"Saved: {parsed[0]} {bell_birthdays.calendar.month_name[parsed[1]]}.")
+
+
+@birthday_group.command(name="clear")
+@commands.guild_only()
+async def birthday_clear_command(ctx: commands.Context) -> None:
+    """Remove your birthday."""
+    await ctx.send("Removed." if BIRTHDAY_STORE.clear(ctx.guild.id, ctx.author.id) else "You had none saved.")
+
+
+@birthday_group.command(name="list")
+@commands.guild_only()
+async def birthday_list_command(ctx: commands.Context) -> None:
+    """Next few birthdays in this server."""
+    rows = BIRTHDAY_STORE.upcoming(ctx.guild.id, birthday_today())
+    if not rows:
+        await ctx.send("No birthdays saved yet.")
+        return
+    lines = [f"<@{u}>: {d} {bell_birthdays.calendar.month_name[m]}" for u, d, m in rows]
+    await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="birthdaychannel")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def birthday_channel_admin(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&birthdaychannel set [#channel] | off | status: where Bell announces birthdays."""
+    action = (action or "status").strip().lower()
+    if action == "set":
+        target = channel or ctx.channel
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, target.id)
+        await ctx.send(f"Birthday wishes will go to {target.mention}.")
+    elif action == "off":
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, None)
+        await ctx.send("Birthday wishes are off.")
+    else:
+        current = BIRTHDAY_STORE.channel(ctx.guild.id)
+        await ctx.send(f"Birthday channel: {f'<#{current}>' if current else 'none'}. Use `{PREFIX}birthdaychannel set|off`.")
+
+
+async def _collect_chat_lines(ctx: commands.Context, limit: int) -> list[bell_verdict.Line]:
+    lines: list[bell_verdict.Line] = []
+    async for m in ctx.channel.history(limit=limit, before=ctx.message if not ctx.interaction else None):
+        if m.author.bot or not m.content:
+            continue
+        if ROAST_SETTINGS.opted_out(ctx.guild.id, m.author.id) or PRESENCE_STATE.opted_out(ctx.guild.id, m.author.id):
+            continue
+        lines.append(bell_verdict.Line(getattr(m.author, "display_name", m.author.name), m.content))
+    lines.reverse()
+    return lines
+
+
+async def _run_verdict_like(ctx: commands.Context, mode: str, topic: str, limit: int) -> None:
+    now = time.monotonic()
+    if now - VERDICT_LAST_USE.get(ctx.channel.id, 0.0) < VERDICT_COOLDOWN_SECONDS:
+        await ctx.send("Give me a minute, I'm not a vending machine.")
+        return
+    VERDICT_LAST_USE[ctx.channel.id] = now
+    async with ctx.typing():
+        lines = await _collect_chat_lines(ctx, limit)
+        if len(lines) < 3:
+            await ctx.send("Not enough chat to go on.")
+            return
+        try:
+            raw = await request_groq_completion(
+                bell_verdict.build_messages(lines, mode, topic),
+                max_tokens=300,
+                temperature=0.7,
+                include_fallback_notice=False,
+                feature=mode,
+            )
+        except Exception as error:
+            print(f"[{mode.upper()} ERROR] {error}")
+            await ctx.send("My brain is rate limited. Try again later.")
+            return
+    text = bell_verdict.vet(raw)
+    await ctx.send(text or "I had a ruling but it was too spicy to send.", allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.hybrid_command(name="verdict")
+@commands.guild_only()
+async def verdict_command(ctx: commands.Context, *, topic: str = "") -> None:
+    """Bell rules on the recent argument in this channel (optionally on a topic)."""
+    await _run_verdict_like(ctx, "verdict", topic, 40)
+
+
+@bot.hybrid_command(name="recap", aliases=["tldr"])
+@commands.guild_only()
+async def recap_command(ctx: commands.Context) -> None:
+    """Catch-up of the last few messages in this channel."""
+    await _run_verdict_like(ctx, "recap", "", 80)
 
 
 def main() -> None:

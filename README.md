@@ -353,3 +353,9 @@ Off everywhere by default. An admin (Manage Server) turns it on per channel: `&p
 - Persona: uses Bell's voice but unprompted replies are capped at the `light` level (`PRESENCE_MAX_LEVEL`) so Bell does not roast people who did not talk to it. Hard limits and the reply filter still apply; a reply that fails them is dropped, not sent.
 - Replies are sent as a reply with no mentions. Only the channel allowlist and opt-outs are saved (`data/presence_state.json`).
 - Uses the existing Groq budget governor (`feature="presence"`). Needs the Message Content intent, which this bot already uses.
+
+## More agentic features (phase 2)
+
+- **Memory, consent only.** `/remember <fact>`, `/whatdoyouknow` (only you see it), `/forget <n>`, `/forgetme`. Max 15 notes of 160 characters per person per server. Links, mentions, emails, long numbers and password-like text are rejected. Bell never reads chat to build notes. Your notes are only used when you talk to Bell or Bell replies to you in Presence, and never shown to others. Stored in `data/bell_memory.json`.
+- **Birthdays.** `/birthday set 14 mar`, `/birthday clear`, `/birthday list`. An admin sets the channel with `&birthdaychannel set [#channel]` (`off` disables). Bell wishes once per year using fixed templates (no model call). Feb 29 is celebrated on Feb 28 in non-leap years. Day rollover uses `BIRTHDAY_UTC_OFFSET_MINUTES` (default 330). Stored in `data/bell_birthdays.json`.
+- **`/verdict [topic]`** rules on the recent argument; **`/recap`** (alias `/tldr`) summarises the last messages. Only on request, one use per channel per minute, skips opted-out members, strips links and mentions, and passes the persona safety filter. Uses the Groq budget governor.
