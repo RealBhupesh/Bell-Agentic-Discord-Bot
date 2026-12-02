@@ -23,6 +23,10 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+import bell_persona
+import confessions
+import crush_guess
+
 import agent_core
 import agent_tools
 import agentic_automation
@@ -329,6 +333,8 @@ intents.presences = DISCORD_ENABLE_PRESENCE_INTENT
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 
 DATA_DIR = Path("data")
+ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
+CRUSH_STATE_FILE = DATA_DIR / "crush_guess_state.json"
 # Every JSON state document goes through the storage adapter (storage.py); these
 # are its keys. File names and formats on disk are listed in storage.AREAS.
 WARNINGS_KEY = "warnings"
@@ -404,6 +410,51 @@ VIBE_SYSTEM_PROMPT = (
     "Do not diagnose mental/medical conditions, do not infer protected traits, "
     "and avoid harsh labels. Mention uncertainty explicitly."
 )
+ROAST_SETTINGS = bell_persona.RoastSettings(ROAST_SETTINGS_FILE)
+
+
+async def persona_chat_reply(
+    *,
+    guild_id: int | None,
+    author_id: int,
+    mentioned_ids: list[int],
+    history: list[dict[str, str]],
+    user_text: str,
+) -> str:
+    """Conversational reply in Bell's voice, inside the persona limits."""
+    level = ROAST_SETTINGS.level(guild_id)
+    opted_out = ROAST_SETTINGS.opted_out(guild_id, author_id)
+    protected = ROAST_SETTINGS.count_opted_out(
+        guild_id, [uid for uid in mentioned_ids if uid != author_id]
+    )
+
+    async def run(use_level: str) -> str:
+        system = bell_persona.build_system_prompt(
+            AI_SYSTEM_PROMPT,
+            use_level,
+            author_opted_out=opted_out,
+            protected_mentions=protected,
+            user_text=user_text,
+        )
+        return await request_ai_completion(
+            [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}],
+            max_tokens=AI_MAX_TOKENS,
+            temperature=0.5,
+            policy_key="chat",
+        )
+
+    reply = await run(level)
+    if not bell_persona.persona_active(level, author_opted_out=opted_out, user_text=user_text):
+        return reply
+    ok, _reason = bell_persona.check_reply(reply)
+    if ok:
+        return reply
+    # One milder retry, then a canned line; a flagged reply is never sent.
+    reply = await run("light")
+    ok, _reason = bell_persona.check_reply(reply)
+    return reply if ok else bell_persona.WITHHELD
+
+
 MODEL_CACHE: set[str] = set()
 MODEL_CACHE_TS = 0.0
 MODEL_CACHE_TTL_SECONDS = 600
@@ -13617,15 +13668,14 @@ async def handle_conversational_request(message: discord.Message) -> bool:
 
     chat_key = (message.channel.id, message.author.id)
     history = CONVERSATIONAL_AI_CACHE.get(chat_key, [])[-(AI_MAX_HISTORY * 2) :]
-    ai_messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}, *history]
-    ai_messages.append({"role": "user", "content": text})
     async with message.channel.typing():
         try:
-            reply = await request_ai_completion(
-                ai_messages,
-                max_tokens=AI_MAX_TOKENS,
-                temperature=0.5,
-                policy_key="chat",
+            reply = await persona_chat_reply(
+                guild_id=message.guild.id if message.guild else None,
+                author_id=message.author.id,
+                mentioned_ids=[member.id for member in message.mentions],
+                history=history,
+                user_text=text,
             )
         except Exception as error:
             print(f"[CONVERSATIONAL AI ERROR] {error}")
@@ -14334,6 +14384,7 @@ async def request_groq_completion(
     response_format: dict[str, Any] | None = None,
     include_fallback_notice: bool = True,
     feature: str = "general",
+    reasoning_effort: str | None = None,
 ) -> str:
     if not GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY is missing in .env")
@@ -14373,6 +14424,8 @@ async def request_groq_completion(
             }
             if response_format is not None:
                 payload["response_format"] = response_format
+            if reasoning_effort:
+                payload["reasoning_effort"] = reasoning_effort
             try:
                 async with session.post(GROQ_API_URL, headers=headers, json=payload) as response:
                     raw_text = await response.text()
@@ -15661,6 +15714,13 @@ async def _before_threadrevive_proactive_loop() -> None:
 
 
 @bot.event
+async def setup_hook() -> None:
+    # Runs once per process before the gateway connects and before on_ready syncs
+    # slash commands, so persistent views/commands are registered exactly once.
+    confessions.register(bot)
+
+
+@bot.event
 async def on_ready() -> None:
     global FFMPEG_EXECUTABLE, APP_COMMANDS_SYNCED
     count = reload_bad_words()
@@ -15695,6 +15755,7 @@ async def on_ready() -> None:
         except Exception as error:
             print(f"[SLASH SYNC ERROR] {error}")
         APP_COMMANDS_SYNCED = True
+    confessions.start_maintenance(bot)
     if ENGAGEMENT_ENABLED:
         if not engagement_state_flush_loop.is_running():
             engagement_state_flush_loop.start()
@@ -15780,9 +15841,38 @@ async def on_presence_update(before: discord.Member, after: discord.Member) -> N
         print(f"[SOCIALINTEL PRESENCE ERROR] guild={after.guild.id} user={after.id} error={error}")
 
 
+def _confession_prefixes() -> list[str]:
+    prefix = bot.command_prefix
+    if isinstance(prefix, str):
+        return [prefix]
+    if isinstance(prefix, (list, tuple, set, frozenset)):
+        return [p for p in prefix if isinstance(p, str) and p]
+    return [PREFIX]
+
+
+def is_prefix_confession_attempt(message: discord.Message) -> bool:
+    """True for `&confess ...`-style messages (configured prefix/aliases, any case/spacing)."""
+    command = bot.get_command("confess")
+    names = (command.name, *command.aliases) if command else confessions.PREFIX_COMMAND_NAMES
+    return confessions.looks_like_prefix_confession(message.content, _confession_prefixes(), names)
+
+
+async def send_prefix_confession_warning(channel: Any) -> None:
+    try:
+        await channel.send(confessions.PREFIX_WARNING, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+
+
 @bot.event
 async def on_message(message: discord.Message) -> None:
     if message.author.bot:
+        return
+
+    # Public confession attempts skip every indexer/AI/engagement handler below and
+    # never dispatch as commands; the text is not stored or forwarded anywhere.
+    if is_prefix_confession_attempt(message):
+        await send_prefix_confession_warning(message.channel)
         return
 
     if message.guild is None:
@@ -15935,6 +16025,8 @@ async def on_message(message: discord.Message) -> None:
 async def on_message_delete(message: discord.Message) -> None:
     if message.guild is None or message.author.bot:
         return
+    if is_prefix_confession_attempt(message):
+        return  # never snipe-able
 
     content = message.content.strip() if message.content else ""
     if not content and message.attachments:
@@ -16104,6 +16196,10 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}reloadbadwords` - Reload `data/bad_words.txt`.\n"
         f"`{PREFIX}say <message>` - Moderator echo command (deletes your command message).\n"
         "\n"
+        "**Confessions** (slash commands only)\n"
+        "`/confess` - Private form for a moderator-reviewed anonymous confession.\n"
+        "`/confessions setup|status|disable|panel|requeue|resolve|help` - Manager controls.\n"
+        "\n"
         "**Utility/Fun Commands**\n"
         f"`{PREFIX}ping`\n"
         f"`{PREFIX}avatar [@member]`\n"
@@ -16148,7 +16244,7 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}serverinsights [hours]` - Mod-only engagement insights across channels.\n"
         f"`{PREFIX}psych [start|stop|reset|status] [message]` - Listen-first psych mode (replies after pause, asks before advice).\n"
         f"`{PREFIX}roast <@user> [soft|friendly|brutal]` - Personal roast from server-wide chat patterns.\n"
-        f"`{PREFIX}serverlore`, `{PREFIX}crush [@user] [answer]` (a joke game about you), `{PREFIX}analyze <@user>`\n"
+        f"`{PREFIX}serverlore`, `{PREFIX}crush @user` (playful AI guess from chat history, admin-enabled; `{PREFIX}nocrush` opts out), `{PREFIX}crushmeter [@user] [answer]` (joke game about you), `{PREFIX}analyze <@user>`\n"
         f"`{PREFIX}exclude` / `{PREFIX}include` - Opt out of (or back into) fun features. `{PREFIX}wipe` - Delete your stored fun data.\n"
         f"`{PREFIX}lie_detector <@user> <message>`, `{PREFIX}futureme`\n"
         f"`{PREFIX}rizzcoach [smooth|funny|mysterious] <message>`\n"
@@ -16387,6 +16483,40 @@ async def aiguard_command(
         f"Usage: `{PREFIX}aiguard <on|off|status>`, `{PREFIX}aiguard layer <0-5>`, "
         f"or `{PREFIX}aiguard report <#channel|clear|status>`"
     )
+
+
+@bot.hybrid_command(name="noroast")
+@commands.guild_only()
+async def noroast_command(ctx: commands.Context) -> None:
+    """Opt out: Bell stops roasting you and won't joke about you to others."""
+    ROAST_SETTINGS.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Fine, you're off the roast list. I'll be boring to you. `roastme` undoes it.")
+
+
+@bot.hybrid_command(name="roastme")
+@commands.guild_only()
+async def roastme_command(ctx: commands.Context) -> None:
+    """Opt back in to Bell's roasts."""
+    ROAST_SETTINGS.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("Bold. You're back on the list. Don't cry about it.")
+
+
+@bot.hybrid_command(name="roastlevel")
+@commands.guild_only()
+async def roastlevel_command(ctx: commands.Context, level: str | None = None) -> None:
+    """Show or set how mean Bell is here: off, light or roast."""
+    if level is None:
+        await ctx.send(f"Roast level here: `{ROAST_SETTINGS.level(ctx.guild.id)}` (off / light / roast).")
+        return
+    if not isinstance(ctx.author, discord.Member) or not ctx.author.guild_permissions.manage_guild:
+        await ctx.send("Only people with Manage Server can change the roast level.")
+        return
+    normalized = bell_persona.normalize_level(level)
+    if not normalized:
+        await ctx.send(f"Usage: `{PREFIX}roastlevel <off|light|roast>`")
+        return
+    ROAST_SETTINGS.set_level(ctx.guild.id, normalized)
+    await ctx.send(f"Roast level set to `{normalized}`.")
 
 
 @bot.hybrid_command(name="aimodmode")
@@ -20551,16 +20681,14 @@ async def ai_command(ctx: commands.Context, *, prompt: str | None = None) -> Non
         return
 
     history = AI_CHAT_CACHE.get(ctx.channel.id, [])[-(AI_MAX_HISTORY * 2) :]
-    messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}, *history]
-    messages.append({"role": "user", "content": prompt})
-
     async with ctx.typing():
         try:
-            reply = await request_ai_completion(
-                messages,
-                max_tokens=AI_MAX_TOKENS,
-                temperature=0.5,
-                policy_key="chat",
+            reply = await persona_chat_reply(
+                guild_id=ctx.guild.id if ctx.guild else None,
+                author_id=ctx.author.id,
+                mentioned_ids=[member.id for member in ctx.message.mentions],
+                history=history,
+                user_text=prompt,
             )
         except Exception as error:
             print(f"[AI ERROR] {error}")
@@ -21374,7 +21502,7 @@ async def refuse_fun_excluded(ctx: commands.Context, member: Any) -> bool:
     return False
 
 
-@bot.hybrid_command(name="crush")
+@bot.hybrid_command(name="crushmeter")
 @commands.cooldown(3, 60, commands.BucketType.user)
 @commands.guild_only()
 async def crush_command(
@@ -21819,6 +21947,13 @@ async def nudges_command(ctx: commands.Context, setting: str | None = None) -> N
     await ctx.send(f"Streak/quest reminders `{choice}`{note}.")
 
 
+@bot.command(name="confess", aliases=["confession"])
+async def confess_prefix_redirect(ctx: commands.Context, *, _ignored: str = "") -> None:
+    # Normally intercepted in on_message first; kept so the names stay reserved.
+    # Confession text is never accepted through public prefix commands.
+    await send_prefix_confession_warning(ctx.channel)
+
+
 @bot.event
 async def on_command_error(ctx: commands.Context, error: Exception) -> None:
     original_error = getattr(error, "original", error)
@@ -21853,6 +21988,144 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
         )
         return
     await ctx.send(f"Error: `{error}`")
+
+
+# ---- /crush: playful guess from chat history (see crush_guess.py) ----
+CRUSH_MODEL = os.getenv("CRUSH_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+CRUSH_REASONING_EFFORT = os.getenv("CRUSH_REASONING_EFFORT", "high").strip() or "high"
+CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "400") or 400))
+CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "12") or 12))
+crush_state = crush_guess.CrushState(CRUSH_STATE_FILE)
+crush_gate = crush_guess.RateGate(
+    daily_cap=max(1, int(os.getenv("CRUSH_DAILY_CAP", str(crush_guess.DEFAULT_DAILY_CAP)) or crush_guess.DEFAULT_DAILY_CAP))
+)
+
+
+async def collect_crush_messages(guild: discord.Guild, target_id: int) -> list[crush_guess.Msg]:
+    """Read recent history into memory only. Nothing here is written anywhere."""
+    msgs: list[crush_guess.Msg] = []
+    me = guild.me
+    channels = [
+        c for c in guild.text_channels
+        if me is not None and c.permissions_for(me).read_message_history and c.permissions_for(me).view_channel
+    ][:CRUSH_MAX_CHANNELS]
+    for channel in channels:
+        try:
+            async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
+                ref = m.reference.resolved if m.reference else None
+                reply_author = ref.author.id if isinstance(ref, discord.Message) else None
+                msgs.append(crush_guess.Msg(
+                    id=m.id, channel_id=channel.id, author_id=m.author.id,
+                    content=m.content or "", created_at=m.created_at.timestamp(),
+                    reply_to_author_id=reply_author,
+                    mention_ids=tuple(u.id for u in m.mentions),
+                    is_bot=bool(m.author.bot),
+                ))
+        except (discord.Forbidden, discord.HTTPException):
+            continue
+    return msgs
+
+
+@bot.hybrid_command(name="crush")
+@commands.guild_only()
+async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
+    """Playful AI guess of who a member talks to most. Opt out with /nocrush."""
+    guild = ctx.guild
+    if member.bot:
+        await ctx.send("This command is for server members only.")
+        return
+    if not crush_state.notice_posted(guild.id):
+        await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
+        return
+    if crush_state.opted_out(guild.id, member.id):
+        await ctx.send("That member opted out of /crush.")
+        return
+    if crush_state.opted_out(guild.id, ctx.author.id):
+        await ctx.send("You opted out of /crush, so you can't run it either. Use `/crushme` to rejoin.")
+        return
+    reason = crush_gate.check(guild.id, ctx.author.id)
+    if reason:
+        await ctx.send(reason)
+        return
+    crush_gate.record(guild.id, ctx.author.id)
+    async with ctx.typing():
+        excluded = crush_state.opted_out_set(guild.id)
+        msgs = await collect_crush_messages(guild, member.id)
+        counts = crush_guess.count_interactions(msgs, member.id, excluded)
+        text, names, lines = crush_guess.build_history_file(
+            msgs, member.id, excluded, counts, crush_guess.history_char_budget()
+        )
+        if lines < 5:
+            await ctx.send("Not enough readable chat from that member to guess anything.")
+            return
+        model_json: dict = {}
+        try:
+            raw = await request_groq_completion(
+                crush_guess.build_messages(text, counts, names),
+                max_tokens=crush_guess.OUTPUT_TOKEN_CAP,
+                temperature=0.7,
+                model_override=CRUSH_MODEL,
+                fallback_models=[],
+                reasoning_effort=CRUSH_REASONING_EFFORT,
+                include_fallback_notice=False,
+                feature="crush",
+            )
+            model_json = crush_guess.parse_model_json(raw)
+        except Exception as exc:  # noqa: BLE001 - report and keep the local counts
+            print(f"crush: model call failed: {type(exc).__name__}")
+        finally:
+            text = ""  # drop the history text; nothing was stored
+            msgs = []
+
+        def display_for(uid: int) -> str:
+            m = guild.get_member(uid)
+            return m.display_name if m else "someone"
+
+        display = {uid: display_for(uid) for uid in counts}
+        reply = crush_guess.render_result(
+            target_name=member.display_name,
+            counts=counts, names=names, display=display, model_json=model_json,
+            target_gender=crush_guess.gender_from_role_names([r.name for r in member.roles]),
+            gender_of=lambda uid: (
+                crush_guess.gender_from_role_names([r.name for r in guild.get_member(uid).roles])
+                if guild.get_member(uid) else None
+            ),
+            lines_used=lines,
+        )
+    await send_chunked(ctx, reply)
+
+
+@bot.hybrid_command(name="nocrush")
+@commands.guild_only()
+async def nocrush_command(ctx: commands.Context) -> None:
+    """Opt out of /crush: you are never read, counted or named."""
+    ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Done. Bell will skip you in /crush." if ok else "Opted out for now, but saving failed, so it may not survive a restart.")
+
+
+@bot.hybrid_command(name="crushme")
+@commands.guild_only()
+async def crushme_command(ctx: commands.Context) -> None:
+    """Rejoin /crush after /nocrush."""
+    ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("You're back in /crush." if ok else "Done for now, but saving failed.")
+
+
+@bot.command(name="crushguess")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def crushguess_admin(ctx: commands.Context, action: str = "", channel: discord.TextChannel | None = None) -> None:
+    """&crushguess on [#channel]: enable /crush and post the one-time notice."""
+    if action.lower() != "on":
+        await ctx.send("Usage: `&crushguess on [#channel]`")
+        return
+    if crush_state.notice_posted(ctx.guild.id):
+        await ctx.send("/crush is already enabled here.")
+        return
+    target = channel or ctx.channel
+    await target.send(crush_guess.NOTICE)
+    crush_state.mark_notice_posted(ctx.guild.id)
+    await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
 
 
 def main() -> None:
