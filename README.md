@@ -2,6 +2,22 @@
 
 Discord moderation bot with prefix commands (default: `&`).
 
+## Bell's voice (rude, sarcastic, funny, savage)
+
+Bell's chat replies (mention chat and `&ai` / `&ask`) have a personality: blunt, deadpan, one joke per reply, and savage about your takes and choices. Summaries, moderation and Psych Support keep their neutral prompts.
+
+```
+&roastlevel [off|light|roast]   show or set how mean Bell is in this server (Manage Server to set; default roast)
+&noroast                        opt out: Bell is plain with you and won't joke about you to others
+&roastme                        opt back in
+```
+
+Limits, enforced in code and not only in the prompt (`bell_persona.py`):
+- No slurs, threats, "kys"-style lines, jabs about protected traits, appearance, health or family. A reply that trips the filter is retried once at `light`, then replaced with a short canned line; it is never sent.
+- A message that reads as distress (self-harm talk) gets a plain, kind reply at every level.
+- Opting out also covers being mentioned: if someone mentions an opted-out member, Bell is told not to joke about them.
+- Bell never roasts unprompted; it only replies when addressed.
+
 ## 🧹 Message Wipe — remove one person's history, fast
 
 Someone joins your server and starts reading through a member's old chats. That member may have thousands of messages, far too many to delete by hand, and getting themselves banned shouldn't be the only way out. **Message Wipe** finds every message one person sent across the server and deletes it in one go. Filters let you pick exactly which messages go.
