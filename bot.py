@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 
 import bell_persona
 import message_wipe
+import crush_guess
 
 try:
     import yt_dlp
@@ -400,6 +401,7 @@ ENGAGEMENT_STATE_FILE = DATA_DIR / "engagement_state.json"
 BUSINESS_STATE_FILE = DATA_DIR / "business_state.json"
 AICRUSH_STATE_FILE = DATA_DIR / "aicrush_state.json"
 ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
+CRUSH_STATE_FILE = DATA_DIR / "crush_guess_state.json"
 ALTFINDER_STATE_FILE = DATA_DIR / "altfinder_state.json"
 SOCIALINTEL_STATE_FILE = DATA_DIR / "socialintel_state.json"
 PERSISTENCE_ERROR_LAST_TS: dict[str, float] = {}
@@ -15964,6 +15966,7 @@ async def request_groq_completion(
     fallback_models: list[str] | None = None,
     response_format: dict[str, Any] | None = None,
     include_fallback_notice: bool = True,
+    reasoning_effort: str | None = None,
 ) -> str:
     if not GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY is missing in .env")
@@ -15997,6 +16000,8 @@ async def request_groq_completion(
             }
             if response_format is not None:
                 payload["response_format"] = response_format
+            if reasoning_effort:
+                payload["reasoning_effort"] = reasoning_effort
             try:
                 async with session.post(GROQ_API_URL, headers=headers, json=payload) as response:
                     raw_text = await response.text()
@@ -23408,6 +23413,142 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
         )
         return
     await ctx.send(f"Error: `{error}`")
+
+
+# ---- /crush: playful guess from chat history (see crush_guess.py) ----
+CRUSH_MODEL = os.getenv("CRUSH_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+CRUSH_REASONING_EFFORT = os.getenv("CRUSH_REASONING_EFFORT", "high").strip() or "high"
+CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "400") or 400))
+CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "12") or 12))
+crush_state = crush_guess.CrushState(CRUSH_STATE_FILE)
+crush_gate = crush_guess.RateGate(
+    daily_cap=max(1, int(os.getenv("CRUSH_DAILY_CAP", str(crush_guess.DEFAULT_DAILY_CAP)) or crush_guess.DEFAULT_DAILY_CAP))
+)
+
+
+async def collect_crush_messages(guild: discord.Guild, target_id: int) -> list[crush_guess.Msg]:
+    """Read recent history into memory only. Nothing here is written anywhere."""
+    msgs: list[crush_guess.Msg] = []
+    me = guild.me
+    channels = [
+        c for c in guild.text_channels
+        if me is not None and c.permissions_for(me).read_message_history and c.permissions_for(me).view_channel
+    ][:CRUSH_MAX_CHANNELS]
+    for channel in channels:
+        try:
+            async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
+                ref = m.reference.resolved if m.reference else None
+                reply_author = ref.author.id if isinstance(ref, discord.Message) else None
+                msgs.append(crush_guess.Msg(
+                    id=m.id, channel_id=channel.id, author_id=m.author.id,
+                    content=m.content or "", created_at=m.created_at.timestamp(),
+                    reply_to_author_id=reply_author,
+                    mention_ids=tuple(u.id for u in m.mentions),
+                    is_bot=bool(m.author.bot),
+                ))
+        except (discord.Forbidden, discord.HTTPException):
+            continue
+    return msgs
+
+
+@bot.hybrid_command(name="crush")
+@commands.guild_only()
+async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
+    """Playful AI guess of who a member talks to most. Opt out with /nocrush."""
+    guild = ctx.guild
+    if member.bot:
+        await ctx.send("This command is for server members only.")
+        return
+    if not crush_state.notice_posted(guild.id):
+        await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
+        return
+    if crush_state.opted_out(guild.id, member.id):
+        await ctx.send("That member opted out of /crush.")
+        return
+    if crush_state.opted_out(guild.id, ctx.author.id):
+        await ctx.send("You opted out of /crush, so you can't run it either. Use `/crushme` to rejoin.")
+        return
+    reason = crush_gate.check(guild.id, ctx.author.id)
+    if reason:
+        await ctx.send(reason)
+        return
+    crush_gate.record(guild.id, ctx.author.id)
+    async with ctx.typing():
+        excluded = crush_state.opted_out_set(guild.id)
+        msgs = await collect_crush_messages(guild, member.id)
+        counts = crush_guess.count_interactions(msgs, member.id, excluded)
+        text, names, lines = crush_guess.build_history_file(
+            msgs, member.id, excluded, counts, crush_guess.history_char_budget()
+        )
+        if lines < 5:
+            await ctx.send("Not enough readable chat from that member to guess anything.")
+            return
+        model_json: dict = {}
+        try:
+            raw = await request_groq_completion(
+                crush_guess.build_messages(text, counts, names),
+                max_tokens=crush_guess.OUTPUT_TOKEN_CAP,
+                temperature=0.7,
+                model_override=CRUSH_MODEL,
+                fallback_models=[],
+                reasoning_effort=CRUSH_REASONING_EFFORT,
+                include_fallback_notice=False,
+            )
+            model_json = crush_guess.parse_model_json(raw)
+        except Exception as exc:  # noqa: BLE001 - report and keep the local counts
+            print(f"crush: model call failed: {type(exc).__name__}")
+        finally:
+            text = ""  # drop the history text; nothing was stored
+            msgs = []
+
+        def display_for(uid: int) -> str:
+            m = guild.get_member(uid)
+            return m.display_name if m else "someone"
+
+        display = {uid: display_for(uid) for uid in counts}
+        reply = crush_guess.render_result(
+            target_name=member.display_name,
+            counts=counts, names=names, display=display, model_json=model_json,
+            target_gender=detect_member_gender_from_roles(member),
+            gender_of=lambda uid: (
+                detect_member_gender_from_roles(guild.get_member(uid)) if guild.get_member(uid) else None
+            ),
+            lines_used=lines,
+        )
+    await send_chunked(ctx, reply)
+
+
+@bot.hybrid_command(name="nocrush")
+@commands.guild_only()
+async def nocrush_command(ctx: commands.Context) -> None:
+    """Opt out of /crush: you are never read, counted or named."""
+    ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Done. Bell will skip you in /crush." if ok else "Opted out for now, but saving failed, so it may not survive a restart.")
+
+
+@bot.hybrid_command(name="crushme")
+@commands.guild_only()
+async def crushme_command(ctx: commands.Context) -> None:
+    """Rejoin /crush after /nocrush."""
+    ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("You're back in /crush." if ok else "Done for now, but saving failed.")
+
+
+@bot.command(name="crushguess")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def crushguess_admin(ctx: commands.Context, action: str = "", channel: discord.TextChannel | None = None) -> None:
+    """&crushguess on [#channel]: enable /crush and post the one-time notice."""
+    if action.lower() != "on":
+        await ctx.send("Usage: `&crushguess on [#channel]`")
+        return
+    if crush_state.notice_posted(ctx.guild.id):
+        await ctx.send("/crush is already enabled here.")
+        return
+    target = channel or ctx.channel
+    await target.send(crush_guess.NOTICE)
+    crush_state.mark_notice_posted(ctx.guild.id)
+    await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
 
 
 def main() -> None:
