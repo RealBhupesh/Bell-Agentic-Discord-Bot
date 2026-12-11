@@ -147,6 +147,38 @@ members' message history; that command and its data path are gone.
 - Old data from the removed command (`data/aicrush_state.json`) is never read, written, migrated or
   deleted automatically. Only the bot owner can delete it, with `&legacydata wipe confirm`.
 
+### /crush: who does someone talk to most?
+
+`/crush [@member]` (yourself if you leave it out) reads recent server chat, works out who that member
+really talks with, and asks Groq `openai/gpt-oss-120b` (high reasoning) for a playful chemistry read
+and a guess at the likely crush. The reply is an embed with a chemistry meter for the top three
+people, a 💞 mutual / 👀 one-sided label for each, the read, vibe tags and the guess.
+
+How it guesses (all counted locally in `crush_guess.py`; the model only writes the playful part and
+can only pick someone from the local top three):
+
+- **Bonds, not volume.** Replies weigh 3, mentions 1, back-and-forth turns 1, plus a bonus for quick
+  replies (within 90 s). Two-way bonds rank above one-sided ones, so whoever spams the most doesn't win.
+- **Recent counts more.** Each interaction is weighted with a two-week half-life.
+- **Where people actually talk.** Bell scans the `CRUSH_MAX_CHANNELS` most recently active channels
+  and threads (not sidebar order), up to `CRUSH_SCAN_PER_CHANNEL` messages each, a few at a time.
+- "Opposite/same gender" is only reported from the server's own gender roles, never inferred from text.
+
+Controls and limits:
+
+- `&crushguess on [#channel]` (Manage Server) turns it on and posts a one-time notice;
+  `&crushguess off` turns it off; `&crushguess status` shows the state and opt-out count.
+- `/nocrush` opts a member out for good: their messages are never read, counted or named, and they
+  can't run `/crush` either. `/crushme` undoes it.
+- Chat history lives in memory for one request and is never written to disk or logs. The model sees
+  pseudonyms ("Member A") and cleaned text with no links, emails, phone numbers or ids; names are
+  put back only in the reply. Only opt-outs and on/off flags are saved (`data/crush_guess_state.json`).
+- 10 minute cooldown per member and `CRUSH_DAILY_CAP` runs per server per day. A run that finds too
+  little chat gives the daily slot back. The same member's result is reused for 30 minutes (in memory),
+  so re-running doesn't re-roll or spend budget; opting out clears those cached results.
+
+**Discord policy risk, in plain words.** The Discord Developer Policy says not to use API data to "profile Discord users, their identities, or their relationships with other users", and also restricts mining message content and using it for AI training. `/crush` profiles who a user talks to and guesses at their relationships, so it falls squarely under that rule. Discord can take action against the bot or its application, including removal. The bot owner knows this and chose to ship it anyway. Message Content intent review (if the bot is verified) is the most likely place this gets noticed. Groq's terms also apply to what is sent to them. To lower the risk, leave `&crushguess on` off in servers you don't control.
+
 ### Agent tools (`&agent`)
 
 `&agent <request>` runs a plan-act-check loop (`agent_core.py`) over a tool registry
