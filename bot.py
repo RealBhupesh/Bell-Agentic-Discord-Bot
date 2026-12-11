@@ -532,9 +532,7 @@ AI_MOD_HINGLISH_NORMALIZE_MAP: dict[str, str] = {
     "chutiya": "abuse",
     "chutya": "abuse",
     "madarchod": "abuse",
-    "mc": "abuse",
     "bhenchod": "abuse",
-    "bc": "abuse",
     "gandu": "abuse",
     "bakchod": "abusive",
     "bakchodi": "abusive",
@@ -1424,6 +1422,17 @@ def _ai_mod_normalize_hinglish(content: str) -> tuple[str, list[str]]:
     return " ".join(normalized), tags
 
 
+def _ai_mod_hint_hits(hints: set[str], *texts: str) -> int:
+    """Count hints that appear as whole words/phrases (so "upi" doesn't match "stupid")."""
+    hits = 0
+    for hint in hints:
+        # \w is Unicode-aware, so "éupi" or "upi٣" don't count as the word "upi".
+        pattern = r"(?<![\w])" + re.escape(hint) + r"(?![\w])"
+        if any(re.search(pattern, text) for text in texts):
+            hits += 1
+    return hits
+
+
 def _ai_mod_heuristic_payload(
     content: str,
     normalized_text: str,
@@ -1437,19 +1446,23 @@ def _ai_mod_heuristic_payload(
     score = 0.05
     suggested = "none"
 
-    scam_hits = sum(1 for hint in AI_MOD_SCAM_HINTS if hint in lowered or hint in normalized)
-    abuse_hits = sum(1 for hint in AI_MOD_ABUSE_HINTS if hint in lowered or hint in normalized)
-    spam_hits = sum(1 for hint in AI_MOD_SPAM_HINTS if hint in lowered or hint in normalized)
+    scam_hits = _ai_mod_hint_hits(AI_MOD_SCAM_HINTS, lowered, normalized)
+    abuse_hits = _ai_mod_hint_hits(AI_MOD_ABUSE_HINTS, lowered, normalized)
+    spam_hits = _ai_mod_hint_hits(AI_MOD_SPAM_HINTS, lowered, normalized)
     has_link = bool(LINK_PATTERN.search(content))
     has_many_mentions = len(re.findall(r"<@!?\d+>", content)) >= 4
-    repeated_chars = bool(re.search(r"(.)\1{6,}", content))
-    upper_ratio = (sum(1 for ch in content if ch.isupper()) / max(1, len(content))) if content else 0.0
+    repeated_chars = bool(re.search(r"(.)\1{11,}", content))
+    letters = [ch for ch in content if ch.isalpha()]
+    # Short shouts like "LOL" or "OMG" aren't spam; only judge caps on longer messages.
+    upper_ratio = (
+        sum(1 for ch in letters if ch.isupper()) / len(letters) if len(letters) >= 20 else 0.0
+    )
 
     if has_link and scam_hits >= 1:
         category = "scam_phishing"
         score = 0.78 + min(0.20, scam_hits * 0.05)
         tags.extend(["link_present", "scam_pattern"])
-    elif abuse_hits >= 2 or "kill yourself" in lowered:
+    elif abuse_hits >= 2 or re.search(r"(?<!\w)kill yourself(?!\w)", lowered):
         category = "harassment_toxic"
         score = 0.72 + min(0.18, abuse_hits * 0.04)
         tags.append("abusive_pattern")
