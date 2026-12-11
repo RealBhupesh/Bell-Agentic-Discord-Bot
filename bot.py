@@ -25,7 +25,24 @@ from dotenv import load_dotenv
 
 import bell_persona
 import message_wipe
+
+try:  # confessions.py ships with the deployed build; keep the bot bootable without it.
+    import confessions
+except ImportError:  # pragma: no cover - depends on the deployment
+    confessions = None
+    print("[CONFESSIONS] confessions.py not found; /confess is disabled until it is added.")
 import crush_guess
+import presence
+import bell_birthdays
+import bell_memory
+import bell_verdict
+
+import agent_core
+import agent_tools
+import agentic_automation
+import crush_game
+import groq_budget
+import storage
 
 try:
     import yt_dlp
@@ -97,7 +114,7 @@ OPENROUTER_MODELS_URL = os.getenv("OPENROUTER_MODELS_URL", "https://openrouter.a
 OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "Discord Mod Bot").strip()
 OPENROUTER_HTTP_REFERER = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip()
+GROQ_MODEL, GROQ_FALLBACK_MODELS = groq_budget.load_groq_model_config(os.environ)
 GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions").strip()
 GROQ_MODELS_URL = os.getenv("GROQ_MODELS_URL", "https://api.groq.com/openai/v1/models").strip()
 AI_MAX_HISTORY = env_int("AI_MAX_HISTORY", 4, 2)
@@ -150,14 +167,6 @@ OPENROUTER_FALLBACK_MODELS = [
     ).split(",")
     if model.strip()
 ]
-GROQ_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "GROQ_FALLBACK_MODELS",
-        "llama-3.1-8b-instant,gemma2-9b-it",
-    ).split(",")
-    if model.strip()
-]
 
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg").strip() or "ffmpeg"
 MUSIC_MAX_PLAYLIST_ITEMS = env_int("MUSIC_MAX_PLAYLIST_ITEMS", 50, 1)
@@ -175,39 +184,13 @@ if _AICRUSH_MAX_CHANNELS_RAW.isdigit():
     AICRUSH_MAX_CHANNELS = max(0, int(_AICRUSH_MAX_CHANNELS_RAW))
 else:
     AICRUSH_MAX_CHANNELS = 0
-AICRUSH_MAX_CONTEXT_CHARS = env_int("AICRUSH_MAX_CONTEXT_CHARS", 16000, 3000)
 AICRUSH_MAX_HISTORY_MESSAGES = env_int("AICRUSH_MAX_HISTORY_MESSAGES", 12000, 500)
 AICRUSH_SCAN_PAUSE_EVERY = env_int("AICRUSH_SCAN_PAUSE_EVERY", 260, 50)
 AICRUSH_SCAN_PAUSE_SECONDS = env_float("AICRUSH_SCAN_PAUSE_SECONDS", 0.12, 0.0)
 AICRUSH_CACHE_SECONDS = env_int("AICRUSH_CACHE_SECONDS", 900, 30)
-AICRUSH_MATCH_COOLDOWN_HOURS = env_int("AICRUSH_MATCH_COOLDOWN_HOURS", 24, 1)
-AICRUSH_STATE_FLUSH_SECONDS = env_int("AICRUSH_STATE_FLUSH_SECONDS", 30, 10)
-AICRUSH_BACKFILL_MESSAGE_BUDGET = env_int("AICRUSH_BACKFILL_MESSAGE_BUDGET", 3500, 200)
-AICRUSH_BACKFILL_TIME_BUDGET_SECONDS = env_float(
-    "AICRUSH_BACKFILL_TIME_BUDGET_SECONDS", 10.0, 1.0
-)
-AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES = env_int(
-    "AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES", 14000, 1000
-)
-AICRUSH_COMMAND_MAX_BACKFILL_SECONDS = env_float(
-    "AICRUSH_COMMAND_MAX_BACKFILL_SECONDS", 32.0, 5.0
-)
 AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS = env_int(
     "AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS", 21600, 300
 )
-AICRUSH_STATE_STALE_SECONDS = env_int("AICRUSH_STATE_STALE_SECONDS", 1800, 60)
-AICRUSH_RANK_MODEL = os.getenv("AICRUSH_RANK_MODEL", "openai/gpt-oss-120b").strip()
-AICRUSH_EXPLAIN_MODEL = os.getenv(
-    "AICRUSH_EXPLAIN_MODEL", "llama-3.3-70b-versatile"
-).strip()
-AICRUSH_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "AICRUSH_FALLBACK_MODELS",
-        "llama-3.3-70b-versatile,openai/gpt-oss-20b",
-    ).split(",")
-    if model.strip()
-]
 ALTFINDER_STATE_FLUSH_SECONDS = env_int("ALTFINDER_STATE_FLUSH_SECONDS", 30, 10)
 ALTFINDER_BACKFILL_MESSAGE_BUDGET = env_int(
     "ALTFINDER_BACKFILL_MESSAGE_BUDGET", 3200, 200
@@ -224,18 +207,13 @@ ALTFINDER_COMMAND_MAX_BACKFILL_SECONDS = env_float(
 ALTFINDER_CACHE_SECONDS = env_int("ALTFINDER_CACHE_SECONDS", 900, 30)
 ALTFINDER_MAX_RESULTS = env_int("ALTFINDER_MAX_RESULTS", 5, 1)
 ALTFINDER_MAX_SUSPECTS = 3
-ALTFINDER_RANK_MODEL = os.getenv("ALTFINDER_RANK_MODEL", "openai/gpt-oss-120b").strip()
-ALTFINDER_EXPLAIN_MODEL = os.getenv(
+ALTFINDER_RANK_MODEL = groq_budget.load_primary_model("ALTFINDER_RANK_MODEL", "openai/gpt-oss-120b")
+ALTFINDER_EXPLAIN_MODEL = groq_budget.load_primary_model(
     "ALTFINDER_EXPLAIN_MODEL", "openai/gpt-oss-120b"
-).strip()
-ALTFINDER_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "ALTFINDER_FALLBACK_MODELS",
-        "moonshotai/kimi-k2-instruct-0905,llama-3.3-70b-versatile,openai/gpt-oss-20b",
-    ).split(",")
-    if model.strip()
-]
+)
+ALTFINDER_FALLBACK_MODELS = groq_budget.load_model_chain(
+    "ALTFINDER_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b"
+)
 SOCIALINTEL_STATE_FLUSH_SECONDS = env_int("SOCIALINTEL_STATE_FLUSH_SECONDS", 30, 10)
 SOCIALINTEL_BACKFILL_MESSAGE_BUDGET = env_int(
     "SOCIALINTEL_BACKFILL_MESSAGE_BUDGET", 3200, 200
@@ -251,20 +229,15 @@ SOCIALINTEL_COMMAND_MAX_BACKFILL_SECONDS = env_float(
 )
 SOCIALINTEL_CACHE_SECONDS = env_int("SOCIALINTEL_CACHE_SECONDS", 900, 30)
 SOCIALINTEL_MAX_RESULTS = env_int("SOCIALINTEL_MAX_RESULTS", 5, 1)
-SOCIALINTEL_RANK_MODEL = os.getenv(
+SOCIALINTEL_RANK_MODEL = groq_budget.load_primary_model(
     "SOCIALINTEL_RANK_MODEL", "openai/gpt-oss-120b"
-).strip()
-SOCIALINTEL_EXPLAIN_MODEL = os.getenv(
-    "SOCIALINTEL_EXPLAIN_MODEL", "llama-3.3-70b-versatile"
-).strip()
-SOCIALINTEL_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "SOCIALINTEL_FALLBACK_MODELS",
-        "moonshotai/kimi-k2-instruct-0905,openai/gpt-oss-20b,llama-3.3-70b-versatile",
-    ).split(",")
-    if model.strip()
-]
+)
+SOCIALINTEL_EXPLAIN_MODEL = groq_budget.load_primary_model(
+    "SOCIALINTEL_EXPLAIN_MODEL", "openai/gpt-oss-120b"
+)
+SOCIALINTEL_FALLBACK_MODELS = groq_budget.load_model_chain(
+    "SOCIALINTEL_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b"
+)
 THREADREVIVE_PROACTIVE_ENABLED = env_bool("THREADREVIVE_PROACTIVE_ENABLED", False)
 THREADREVIVE_PROACTIVE_MIN_IDLE_MINUTES = env_int(
     "THREADREVIVE_PROACTIVE_MIN_IDLE_MINUTES", 180, 15
@@ -361,27 +334,6 @@ BUSINESS_CAPITAL_GAINS_SHORT_RATE = env_float("BUSINESS_CAPITAL_GAINS_SHORT_RATE
 BUSINESS_CAPITAL_GAINS_LONG_RATE = env_float("BUSINESS_CAPITAL_GAINS_LONG_RATE", 0.10, 0.0)
 BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS = env_int("BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS", 7, 1)
 BUSINESS_INCOME_TAX_ENABLED = env_bool("BUSINESS_INCOME_TAX_ENABLED", True)
-MALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("MALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
-FEMALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("FEMALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
-EXTRA_MALE_ROLE_HINTS = {
-    item.strip().lower()
-    for item in os.getenv("MALE_ROLE_HINTS", "").split(",")
-    if item.strip()
-}
-EXTRA_FEMALE_ROLE_HINTS = {
-    item.strip().lower()
-    for item in os.getenv("FEMALE_ROLE_HINTS", "").split(",")
-    if item.strip()
-}
-
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
@@ -391,20 +343,29 @@ intents.presences = DISCORD_ENABLE_PRESENCE_INTENT
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 
 DATA_DIR = Path("data")
-WARNINGS_FILE = DATA_DIR / "warnings.json"
-MOD_CONFIG_FILE = DATA_DIR / "mod_config.json"
-AI_MOD_STATE_FILE = DATA_DIR / "ai_mod_state.json"
-CAPABILITIES_OVERRIDES_FILE = DATA_DIR / "capabilities_overrides.json"
-CAPABILITIES_CATALOG_FILE = DATA_DIR / "capabilities_catalog.json"
+ROAST_SETTINGS_FILE = DATA_DIR / bell_persona.SETTINGS_FILENAME
+CRUSH_STATE_FILE = DATA_DIR / crush_guess.STATE_FILENAME
+PRESENCE_STATE_FILE = DATA_DIR / presence.STATE_FILENAME
+MEMORY_STATE_FILE = DATA_DIR / bell_memory.STATE_FILENAME
+BIRTHDAY_STATE_FILE = DATA_DIR / bell_birthdays.STATE_FILENAME
+# Every JSON state document goes through the storage adapter (storage.py); these
+# are its keys. File names and formats on disk are listed in storage.AREAS.
+WARNINGS_KEY = "warnings"
+MOD_CONFIG_KEY = "guild_settings"
+AI_MOD_STATE_KEY = "mod_log"
+CAPABILITIES_OVERRIDES_KEY = "capabilities_overrides"
+CAPABILITIES_CATALOG_KEY = "capabilities_catalog"
 BAD_WORDS_FILE = DATA_DIR / "bad_words.txt"
-ENGAGEMENT_STATE_FILE = DATA_DIR / "engagement_state.json"
-BUSINESS_STATE_FILE = DATA_DIR / "business_state.json"
-AICRUSH_STATE_FILE = DATA_DIR / "aicrush_state.json"
-ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
-CRUSH_STATE_FILE = DATA_DIR / "crush_guess_state.json"
-ALTFINDER_STATE_FILE = DATA_DIR / "altfinder_state.json"
-SOCIALINTEL_STATE_FILE = DATA_DIR / "socialintel_state.json"
-PERSISTENCE_ERROR_LAST_TS: dict[str, float] = {}
+ENGAGEMENT_STATE_KEY = "engagement"
+BUSINESS_STATE_KEY = "economy"
+# Legacy data from the removed history-mining aicrush feature. Nothing reads or
+# writes it any more; it is only deleted if the bot owner runs `&legacydata wipe confirm`.
+LEGACY_AICRUSH_STATE_KEY = "legacy_aicrush"
+CRUSH_GAME_STATE_KEY = "crush_game"
+ALTFINDER_STATE_KEY = "altfinder"
+SOCIALINTEL_STATE_KEY = "socialintel"
+AGENTIC_STATE_KEY = "agentic_state"
+GROQ_BUDGET_STATE_KEY = "groq_budget"
 
 LINK_PATTERN = re.compile(r"(https?://|www\.|discord\.gg/)", re.IGNORECASE)
 WORD_PATTERN = re.compile(r"\b[\w']+\b")
@@ -488,6 +449,10 @@ async def persona_chat_reply(
             protected_mentions=protected,
             user_text=user_text,
         )
+        if guild_id is not None and not opted_out:
+            notes = MEMORY_STORE.prompt_block(guild_id, author_id)
+            if notes:
+                system = f"{system}\n\n{notes}"
         return await request_ai_completion(
             [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}],
             max_tokens=AI_MAX_TOKENS,
@@ -512,6 +477,21 @@ MODEL_CACHE_TS = 0.0
 MODEL_CACHE_TTL_SECONDS = 600
 AI_REQUEST_SEMAPHORE = asyncio.Semaphore(AI_MAX_INFLIGHT)
 AI_CIRCUIT_OPEN_UNTIL: dict[str, float] = {}
+GROQ_BUDGET_STATE_FILE = Path(
+    os.getenv("GROQ_BUDGET_STATE_FILE", "").strip() or str(DATA_DIR / "groq_budget_state.json")
+)
+# JSON files under data/ by default; PostgreSQL only when DATABASE_URL is set.
+STORAGE = storage.backend_from_env(
+    os.environ, data_dir=DATA_DIR, paths={GROQ_BUDGET_STATE_KEY: GROQ_BUDGET_STATE_FILE}
+)
+# Usage counters survive restarts. With the JSON backend one bot process is assumed
+# to own the counters; a shared backend (DATABASE_URL) makes them multi-process safe.
+GROQ_BUDGET = groq_budget.GroqBudgetGovernor.from_env(
+    os.environ,
+    state_path=GROQ_BUDGET_STATE_FILE,
+    storage_backend=STORAGE,
+    storage_key=GROQ_BUDGET_STATE_KEY,
+)
 AI_MOD_STATE: dict[str, Any] = {}
 AI_MOD_STATE_DIRTY = False
 AI_MOD_STATE_LOCK = asyncio.Lock()
@@ -552,9 +532,7 @@ AI_MOD_HINGLISH_NORMALIZE_MAP: dict[str, str] = {
     "chutiya": "abuse",
     "chutya": "abuse",
     "madarchod": "abuse",
-    "mc": "abuse",
     "bhenchod": "abuse",
-    "bc": "abuse",
     "gandu": "abuse",
     "bakchod": "abusive",
     "bakchodi": "abusive",
@@ -624,7 +602,7 @@ CAPABILITY_QUERY_DOMAIN_TERMS: dict[str, set[str]] = {
     "ai": {"ai", "assistant", "model", "summary", "psych", "argument", "debate", "translate", "translation", "hinglish"},
     "business": {"business", "economy", "market", "stock", "loan", "tax", "portfolio", "networth"},
     "utility": {"utility", "avatar", "userinfo", "serverinfo", "poll", "remind", "snipe"},
-    "fun": {"fun", "roast", "aicrush", "vibe", "futureme", "rizz", "serverlore"},
+    "fun": {"fun", "roast", "crush", "vibe", "futureme", "rizz", "serverlore"},
     "music": {"music", "play", "queue", "join", "leave", "skip", "pause", "resume", "spotify", "youtube"},
     "engagement": {"xp", "rank", "leaderboard", "streak", "daily", "quests", "event", "catchup", "insights"},
 }
@@ -804,12 +782,6 @@ MUSIC_NOW_PLAYING: dict[int, MusicTrack] = {}
 MUSIC_TEXT_CHANNELS: dict[int, int] = {}
 MUSIC_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 APP_COMMANDS_SYNCED = False
-AICRUSH_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
-AICRUSH_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
-AICRUSH_ALIAS_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
-AICRUSH_CHANNEL_RECENT_AUTHORS: dict[tuple[int, int], deque[tuple[float, int]]] = defaultdict(
-    lambda: deque(maxlen=80)
-)
 AICRUSH_MESSAGE_AUTHOR_CACHE: dict[int, tuple[int, float]] = {}
 ALTFINDER_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 ALTFINDER_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
@@ -834,7 +806,6 @@ MESSAGE_WINDOW_LOCKS: dict[tuple, asyncio.Lock] = defaultdict(asyncio.Lock)
 MESSAGE_WINDOW_CACHE_MAX_ENTRIES = 90
 FUN_USER_RATE_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=40))
 FUN_CHANNEL_RATE_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=60))
-AICRUSH_LAST_MATCHES: dict[tuple[int, int], tuple[int, float]] = {}
 ROAST_RECENT_OUTPUTS: dict[tuple[int, int, str], deque[tuple[float, str]]] = defaultdict(
     lambda: deque(maxlen=8)
 )
@@ -843,9 +814,6 @@ WELCOME_ONBOARDING_SESSIONS: dict[tuple[int, int], dict[str, object]] = {}
 ENGAGEMENT_STATE: dict[str, object] = {"guilds": {}}
 ENGAGEMENT_STATE_DIRTY = False
 ENGAGEMENT_STATE_LOCK = asyncio.Lock()
-AICRUSH_STATE: dict[str, Any] = {}
-AICRUSH_STATE_DIRTY = False
-AICRUSH_STATE_LOCK = asyncio.Lock()
 ALTFINDER_STATE: dict[str, Any] = {}
 ALTFINDER_STATE_DIRTY = False
 ALTFINDER_STATE_LOCK = asyncio.Lock()
@@ -1140,161 +1108,60 @@ def _sanitize_capabilities_overrides_payload(payload: Any) -> dict[str, Any]:
     return result
 
 
-def _safe_file_mtime(path: Path) -> float:
-    try:
-        return float(path.stat().st_mtime)
-    except OSError:
-        return 0.0
-
-
-def _clone_json_dict(payload: dict) -> dict:
-    try:
-        cloned = json.loads(json.dumps(payload))
-    except (TypeError, ValueError):
-        cloned = dict(payload)
-    return cloned if isinstance(cloned, dict) else {}
-
-
-def _json_backup_path(path: Path) -> Path:
-    return path.with_suffix(f"{path.suffix}.bak")
-
-
-def _read_json_file(path: Path) -> dict:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _log_persistence_error(path: Path, action: str, error: OSError) -> None:
-    now = time.monotonic()
-    key = f"{action}:{path}:{getattr(error, 'errno', 'unknown')}"
-    last_ts = PERSISTENCE_ERROR_LAST_TS.get(key, 0.0)
-    if now - last_ts < 25.0:
-        return
-    PERSISTENCE_ERROR_LAST_TS[key] = now
-    print(
-        f"[PERSISTENCE ERROR] action={action} path=`{path}` "
-        f"errno=`{getattr(error, 'errno', 'unknown')}` detail=`{error}`"
-    )
-
-
-def _write_text_atomic(path: Path, text: str) -> tuple[bool, OSError | None]:
-    temp_name = f"{path.name}.tmp-{os.getpid()}-{int(time.time() * 1000)}"
-    temp_path = path.with_name(temp_name)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path.write_text(text, encoding="utf-8")
-        os.replace(temp_path, path)
-        return True, None
-    except OSError as error:
-        _log_persistence_error(path, "atomic_replace", error)
-        # Fallback for platforms/filesystems where atomic replace can fail.
-        try:
-            path.write_text(text, encoding="utf-8")
-            try:
-                if temp_path.exists():
-                    temp_path.unlink()
-            except OSError:
-                pass
-            return True, None
-        except OSError as fallback_error:
-            _log_persistence_error(path, "direct_write", fallback_error)
-            error = fallback_error
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except OSError as cleanup_error:
-            _log_persistence_error(path, "temp_cleanup", cleanup_error)
-            pass
-        return False, error
+_STORAGE_SEEDED = False
+_SEEDED_KEYS = (
+    WARNINGS_KEY,
+    MOD_CONFIG_KEY,
+    AI_MOD_STATE_KEY,
+    ENGAGEMENT_STATE_KEY,
+    BUSINESS_STATE_KEY,
+    ALTFINDER_STATE_KEY,
+    SOCIALINTEL_STATE_KEY,
+)
 
 
 def ensure_data_files() -> None:
+    global _STORAGE_SEEDED
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not WARNINGS_FILE.exists():
-        WARNINGS_FILE.write_text("{}", encoding="utf-8")
-    if not MOD_CONFIG_FILE.exists():
-        MOD_CONFIG_FILE.write_text("{}", encoding="utf-8")
-    if not AI_MOD_STATE_FILE.exists():
-        AI_MOD_STATE_FILE.write_text("{}", encoding="utf-8")
-    if not CAPABILITIES_OVERRIDES_FILE.exists():
-        CAPABILITIES_OVERRIDES_FILE.write_text(
-            json.dumps(_default_capabilities_overrides_payload(), indent=2),
-            encoding="utf-8",
-        )
-    if not CAPABILITIES_CATALOG_FILE.exists():
-        CAPABILITIES_CATALOG_FILE.write_text(
-            json.dumps(_default_capabilities_catalog_payload(), indent=2),
-            encoding="utf-8",
-        )
     if not BAD_WORDS_FILE.exists():
         BAD_WORDS_FILE.write_text(
             "# Add one blocked word per line.\n# Lines starting with # are ignored.\n",
             encoding="utf-8",
         )
-    if not ENGAGEMENT_STATE_FILE.exists():
-        ENGAGEMENT_STATE_FILE.write_text('{"guilds": {}}', encoding="utf-8")
-    if not BUSINESS_STATE_FILE.exists():
-        BUSINESS_STATE_FILE.write_text("{}", encoding="utf-8")
-    if not AICRUSH_STATE_FILE.exists():
-        AICRUSH_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
-    if not ALTFINDER_STATE_FILE.exists():
-        ALTFINDER_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
-    if not SOCIALINTEL_STATE_FILE.exists():
-        SOCIALINTEL_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
+    # JSON files are re-seeded on every access (as before, so a deleted file comes
+    # back); a shared database backend is seeded once per process.
+    if STORAGE.shared and _STORAGE_SEEDED:
+        return
+    for key in _SEEDED_KEYS[:3]:
+        STORAGE.ensure_default(key)
+    if not STORAGE.exists(CAPABILITIES_OVERRIDES_KEY):
+        STORAGE.ensure_default(CAPABILITIES_OVERRIDES_KEY, _default_capabilities_overrides_payload())
+    if not STORAGE.exists(CAPABILITIES_CATALOG_KEY):
+        STORAGE.ensure_default(CAPABILITIES_CATALOG_KEY, _default_capabilities_catalog_payload())
+    for key in _SEEDED_KEYS[3:]:
+        STORAGE.ensure_default(key)
+    _STORAGE_SEEDED = True
 
 
-def read_json(path: Path) -> dict:
+def read_state(key: str) -> dict:
+    """The stored document for ``key`` (``{}`` when missing, empty or unreadable)."""
     ensure_data_files()
-    payload = _read_json_file(path)
-    if payload:
-        return payload
-    backup_payload = _read_json_file(_json_backup_path(path))
-    if backup_payload:
-        return backup_payload
-    return {}
+    return STORAGE.get(key) or {}
 
 
-def write_json(path: Path, payload: dict) -> bool:
-    cloned = _clone_json_dict(payload)
-
+def write_state(key: str, payload: dict) -> bool:
+    """Persist ``payload`` under ``key``; False if it could not be saved (already logged)."""
+    cloned = storage.clone_json_dict(payload)
     ensure_data_files()
-    try:
-        serialized = json.dumps(cloned, indent=2)
-    except (TypeError, ValueError):
-        print(f"[JSON SERIALIZE ERROR] Could not serialize payload for `{path}`.")
-        return False
-    ok, primary_error = _write_text_atomic(path, serialized)
-    if not ok:
-        if primary_error is not None:
-            print(
-                f"[JSON WRITE ERROR] Could not write `{path}` "
-                f"(errno={getattr(primary_error, 'errno', 'unknown')}: {primary_error})."
-            )
-        else:
-            print(f"[JSON WRITE ERROR] Could not write `{path}`.")
-        return False
-    backup_path = _json_backup_path(path)
-    backup_ok, backup_error = _write_text_atomic(backup_path, serialized)
-    if not backup_ok:
-        if backup_error is not None:
-            print(
-                f"[JSON BACKUP WRITE ERROR] Could not write `{backup_path}` "
-                f"(errno={getattr(backup_error, 'errno', 'unknown')}: {backup_error})."
-            )
-        else:
-            print(f"[JSON BACKUP WRITE ERROR] Could not write `{backup_path}`.")
-    return True
+    return STORAGE.set(key, cloned)
 
 
 def load_warnings() -> dict:
-    return read_json(WARNINGS_FILE)
+    return read_state(WARNINGS_KEY)
 
 
 def save_warnings(payload: dict) -> None:
-    write_json(WARNINGS_FILE, payload)
+    write_state(WARNINGS_KEY, payload)
 
 
 MOD_CONFIG_CACHE: dict | None = None
@@ -1307,7 +1174,7 @@ def load_mod_config() -> dict:
     now = time.monotonic()
     if MOD_CONFIG_CACHE is not None and now - MOD_CONFIG_CACHE_TS < MOD_CONFIG_CACHE_TTL_SECONDS:
         return MOD_CONFIG_CACHE
-    config = read_json(MOD_CONFIG_FILE)
+    config = read_state(MOD_CONFIG_KEY)
     MOD_CONFIG_CACHE = config
     MOD_CONFIG_CACHE_TS = now
     return config
@@ -1315,7 +1182,7 @@ def load_mod_config() -> dict:
 
 def save_mod_config(payload: dict) -> None:
     global MOD_CONFIG_CACHE, MOD_CONFIG_CACHE_TS
-    write_json(MOD_CONFIG_FILE, payload)
+    write_state(MOD_CONFIG_KEY, payload)
     MOD_CONFIG_CACHE = payload
     MOD_CONFIG_CACHE_TS = time.monotonic()
 
@@ -1371,7 +1238,7 @@ def _sanitize_ai_mod_state(payload: Any) -> dict[str, Any]:
 
 def load_ai_mod_state() -> None:
     global AI_MOD_STATE, AI_MOD_STATE_DIRTY
-    payload = read_json(AI_MOD_STATE_FILE)
+    payload = read_state(AI_MOD_STATE_KEY)
     AI_MOD_STATE = _sanitize_ai_mod_state(payload)
     AI_MOD_STATE_DIRTY = False
 
@@ -1398,7 +1265,7 @@ async def flush_ai_mod_state(force: bool = False) -> None:
         if not force and not AI_MOD_STATE_DIRTY:
             return
         try:
-            persisted = write_json(AI_MOD_STATE_FILE, AI_MOD_STATE)
+            persisted = write_state(AI_MOD_STATE_KEY, AI_MOD_STATE)
             if persisted:
                 AI_MOD_STATE_DIRTY = False
         except Exception:
@@ -1555,6 +1422,17 @@ def _ai_mod_normalize_hinglish(content: str) -> tuple[str, list[str]]:
     return " ".join(normalized), tags
 
 
+def _ai_mod_hint_hits(hints: set[str], *texts: str) -> int:
+    """Count hints that appear as whole words/phrases (so "upi" doesn't match "stupid")."""
+    hits = 0
+    for hint in hints:
+        # \w is Unicode-aware, so "éupi" or "upi٣" don't count as the word "upi".
+        pattern = r"(?<![\w])" + re.escape(hint) + r"(?![\w])"
+        if any(re.search(pattern, text) for text in texts):
+            hits += 1
+    return hits
+
+
 def _ai_mod_heuristic_payload(
     content: str,
     normalized_text: str,
@@ -1568,19 +1446,23 @@ def _ai_mod_heuristic_payload(
     score = 0.05
     suggested = "none"
 
-    scam_hits = sum(1 for hint in AI_MOD_SCAM_HINTS if hint in lowered or hint in normalized)
-    abuse_hits = sum(1 for hint in AI_MOD_ABUSE_HINTS if hint in lowered or hint in normalized)
-    spam_hits = sum(1 for hint in AI_MOD_SPAM_HINTS if hint in lowered or hint in normalized)
+    scam_hits = _ai_mod_hint_hits(AI_MOD_SCAM_HINTS, lowered, normalized)
+    abuse_hits = _ai_mod_hint_hits(AI_MOD_ABUSE_HINTS, lowered, normalized)
+    spam_hits = _ai_mod_hint_hits(AI_MOD_SPAM_HINTS, lowered, normalized)
     has_link = bool(LINK_PATTERN.search(content))
     has_many_mentions = len(re.findall(r"<@!?\d+>", content)) >= 4
-    repeated_chars = bool(re.search(r"(.)\1{6,}", content))
-    upper_ratio = (sum(1 for ch in content if ch.isupper()) / max(1, len(content))) if content else 0.0
+    repeated_chars = bool(re.search(r"(.)\1{11,}", content))
+    letters = [ch for ch in content if ch.isalpha()]
+    # Short shouts like "LOL" or "OMG" aren't spam; only judge caps on longer messages.
+    upper_ratio = (
+        sum(1 for ch in letters if ch.isupper()) / len(letters) if len(letters) >= 20 else 0.0
+    )
 
     if has_link and scam_hits >= 1:
         category = "scam_phishing"
         score = 0.78 + min(0.20, scam_hits * 0.05)
         tags.extend(["link_present", "scam_pattern"])
-    elif abuse_hits >= 2 or "kill yourself" in lowered:
+    elif abuse_hits >= 2 or re.search(r"(?<!\w)kill yourself(?!\w)", lowered):
         category = "harassment_toxic"
         score = 0.72 + min(0.18, abuse_hits * 0.04)
         tags.append("abusive_pattern")
@@ -3095,51 +2977,6 @@ def set_guild_business_tax_overrides(guild_id: int, payload: dict[str, float]) -
     save_mod_config(config)
 
 
-def parse_role_id_list(raw_values: object) -> set[int]:
-    parsed: set[int] = set()
-    if isinstance(raw_values, list):
-        for raw in raw_values:
-            if isinstance(raw, int):
-                parsed.add(raw)
-            elif isinstance(raw, str) and raw.isdigit():
-                parsed.add(int(raw))
-    elif isinstance(raw_values, str):
-        for item in raw_values.split(","):
-            cleaned = item.strip()
-            if cleaned.isdigit():
-                parsed.add(int(cleaned))
-    return parsed
-
-
-def get_guild_gender_role_ids(guild_id: int) -> tuple[set[int], set[int]]:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    guild_male = parse_role_id_list(guild_config.get("male_role_ids"))
-    guild_female = parse_role_id_list(guild_config.get("female_role_ids"))
-    if guild_male or guild_female:
-        return guild_male, guild_female
-    return set(MALE_ROLE_IDS), set(FEMALE_ROLE_IDS)
-
-
-def set_guild_gender_role_ids(guild_id: int, male_role_ids: list[int], female_role_ids: list[int]) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["male_role_ids"] = sorted(set(male_role_ids))
-    config[guild_key]["female_role_ids"] = sorted(set(female_role_ids))
-    save_mod_config(config)
-
-
-def clear_guild_gender_role_ids(guild_id: int) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    if guild_key not in config:
-        return
-    config[guild_key].pop("male_role_ids", None)
-    config[guild_key].pop("female_role_ids", None)
-    save_mod_config(config)
-
-
 def matches_bad_word(content: str) -> str | None:
     if not BAD_WORDS:
         return None
@@ -3492,7 +3329,7 @@ def _default_user_engagement_state() -> dict[str, object]:
 
 def load_engagement_state() -> None:
     global ENGAGEMENT_STATE, ENGAGEMENT_STATE_DIRTY
-    payload = read_json(ENGAGEMENT_STATE_FILE)
+    payload = read_state(ENGAGEMENT_STATE_KEY)
     if not payload:
         payload = {"guilds": {}}
     if not isinstance(payload, dict):
@@ -3517,96 +3354,11 @@ async def flush_engagement_state(force: bool = False) -> None:
         if not force and not ENGAGEMENT_STATE_DIRTY:
             return
         try:
-            persisted = write_json(ENGAGEMENT_STATE_FILE, ENGAGEMENT_STATE)
+            persisted = write_state(ENGAGEMENT_STATE_KEY, ENGAGEMENT_STATE)
             if persisted:
                 ENGAGEMENT_STATE_DIRTY = False
         except Exception:
             pass
-
-
-def _default_aicrush_state() -> dict[str, Any]:
-    return {"schema_version": 1, "guilds": {}}
-
-
-def _sanitize_aicrush_state(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        payload = {}
-    guilds = payload.get("guilds")
-    if not isinstance(guilds, dict):
-        guilds = {}
-    sanitized: dict[str, Any] = {"schema_version": 1, "guilds": {}}
-    for guild_key, raw_guild in guilds.items():
-        if not isinstance(raw_guild, dict):
-            continue
-        clean_guild = {
-            "channels": raw_guild.get("channels", {}) if isinstance(raw_guild.get("channels"), dict) else {},
-            "users": raw_guild.get("users", {}) if isinstance(raw_guild.get("users"), dict) else {},
-            "edges": raw_guild.get("edges", {}) if isinstance(raw_guild.get("edges"), dict) else {},
-            "meta": raw_guild.get("meta", {}) if isinstance(raw_guild.get("meta"), dict) else {},
-        }
-        sanitized["guilds"][str(guild_key)] = clean_guild
-    return sanitized
-
-
-def load_aicrush_state() -> None:
-    global AICRUSH_STATE, AICRUSH_STATE_DIRTY
-    payload = read_json(AICRUSH_STATE_FILE)
-    if not payload:
-        payload = _default_aicrush_state()
-    AICRUSH_STATE = _sanitize_aicrush_state(payload)
-    AICRUSH_STATE_DIRTY = False
-
-
-def get_aicrush_state() -> dict[str, Any]:
-    global AICRUSH_STATE
-    if not AICRUSH_STATE:
-        AICRUSH_STATE = _default_aicrush_state()
-        _mark_aicrush_dirty()
-    AICRUSH_STATE = _sanitize_aicrush_state(AICRUSH_STATE)
-    return AICRUSH_STATE
-
-
-def _mark_aicrush_dirty() -> None:
-    global AICRUSH_STATE_DIRTY
-    AICRUSH_STATE_DIRTY = True
-
-
-async def flush_aicrush_state(force: bool = False) -> None:
-    global AICRUSH_STATE_DIRTY
-    if not force and not AICRUSH_STATE_DIRTY:
-        return
-    async with AICRUSH_STATE_LOCK:
-        if not force and not AICRUSH_STATE_DIRTY:
-            return
-        try:
-            persisted = write_json(AICRUSH_STATE_FILE, AICRUSH_STATE)
-            if persisted:
-                AICRUSH_STATE_DIRTY = False
-        except Exception:
-            pass
-
-
-def get_guild_aicrush_state(guild_id: int) -> dict[str, Any]:
-    state = get_aicrush_state()
-    guilds = state.setdefault("guilds", {})
-    if not isinstance(guilds, dict):
-        guilds = {}
-        state["guilds"] = guilds
-    key = str(guild_id)
-    guild_state = guilds.get(key)
-    if not isinstance(guild_state, dict):
-        guild_state = {"channels": {}, "users": {}, "edges": {}, "meta": {}}
-        guilds[key] = guild_state
-        _mark_aicrush_dirty()
-    for field in ("channels", "users", "edges", "meta"):
-        if not isinstance(guild_state.get(field), dict):
-            guild_state[field] = {}
-    meta = guild_state["meta"]
-    meta.setdefault("messages_indexed", 0)
-    meta.setdefault("last_backfill_ts", 0.0)
-    meta.setdefault("last_incremental_ts", 0.0)
-    meta.setdefault("last_indexed_message_ts", 0.0)
-    return guild_state
 
 
 def _default_altfinder_state() -> dict[str, Any]:
@@ -3657,7 +3409,7 @@ def _sanitize_altfinder_state(payload: Any) -> dict[str, Any]:
 
 def load_altfinder_state() -> None:
     global ALTFINDER_STATE, ALTFINDER_STATE_DIRTY
-    payload = read_json(ALTFINDER_STATE_FILE)
+    payload = read_state(ALTFINDER_STATE_KEY)
     if not payload:
         payload = _default_altfinder_state()
     ALTFINDER_STATE = _sanitize_altfinder_state(payload)
@@ -3686,7 +3438,7 @@ async def flush_altfinder_state(force: bool = False) -> None:
         if not force and not ALTFINDER_STATE_DIRTY:
             return
         try:
-            persisted = write_json(ALTFINDER_STATE_FILE, ALTFINDER_STATE)
+            persisted = write_state(ALTFINDER_STATE_KEY, ALTFINDER_STATE)
             if persisted:
                 ALTFINDER_STATE_DIRTY = False
         except Exception:
@@ -3789,7 +3541,7 @@ def _sanitize_socialintel_state(payload: Any) -> dict[str, Any]:
 
 def load_socialintel_state() -> None:
     global SOCIALINTEL_STATE, SOCIALINTEL_STATE_DIRTY
-    payload = read_json(SOCIALINTEL_STATE_FILE)
+    payload = read_state(SOCIALINTEL_STATE_KEY)
     if not payload:
         payload = _default_socialintel_state()
     SOCIALINTEL_STATE = _sanitize_socialintel_state(payload)
@@ -3818,7 +3570,7 @@ async def flush_socialintel_state(force: bool = False) -> None:
         if not force and not SOCIALINTEL_STATE_DIRTY:
             return
         try:
-            persisted = write_json(SOCIALINTEL_STATE_FILE, SOCIALINTEL_STATE)
+            persisted = write_state(SOCIALINTEL_STATE_KEY, SOCIALINTEL_STATE)
             if persisted:
                 SOCIALINTEL_STATE_DIRTY = False
         except Exception:
@@ -4328,122 +4080,6 @@ async def release_expired_heat_slowmodes() -> None:
         except discord.HTTPException:
             pass
         CHANNEL_HEAT_SLOWMODE_STATE.pop((guild_id, channel_id), None)
-
-
-MALE_ROLE_HINTS = {
-    "male",
-    "man",
-    "boy",
-    "he/him",
-    "he him",
-    "hehim",
-    "gentleman",
-    "king",
-    "men",
-    "masc",
-    "masculine",
-    "guy",
-    "guys",
-    "bro",
-    "bros",
-    "prince",
-    "mr",
-    "sir",
-    "him",
-}
-FEMALE_ROLE_HINTS = {
-    "female",
-    "woman",
-    "girl",
-    "she/her",
-    "she her",
-    "sheher",
-    "lady",
-    "queen",
-    "women",
-    "fem",
-    "femme",
-    "feminine",
-    "princess",
-    "miss",
-    "ms",
-    "madam",
-    "her",
-    "sis",
-    "girlie",
-    "girly",
-}
-
-
-def normalize_role_name_for_gender(name: str) -> str:
-    lowered = name.lower().strip()
-    normalized = unicodedata.normalize("NFKD", lowered)
-    without_marks = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    cleaned = re.sub(r"[^a-z0-9/+\s]", " ", without_marks)
-    compact = re.sub(r"\s+", " ", cleaned).strip()
-    return compact
-
-
-def hint_present_in_role_name(role_name: str, hint: str) -> bool:
-    normalized_hint = normalize_role_name_for_gender(hint)
-    if not normalized_hint:
-        return False
-    if " " in normalized_hint or "/" in normalized_hint:
-        return normalized_hint in role_name
-    tokens = set(role_name.split())
-    return normalized_hint in tokens
-
-
-def role_gender_hint(role: discord.Role, guild_id: int) -> str | None:
-    guild_male_ids, guild_female_ids = get_guild_gender_role_ids(guild_id)
-    if role.id in guild_male_ids:
-        return "male"
-    if role.id in guild_female_ids:
-        return "female"
-
-    role_name_raw = role.name.lower().strip()
-    role_name = normalize_role_name_for_gender(role.name)
-
-    female_symbols = ("â™€", "ðŸšº", "ðŸ‘§", "ðŸ‘©", "ðŸ©·", "ðŸŽ€", "ðŸ’–")
-    male_symbols = ("â™‚", "ðŸš¹", "ðŸ‘¦", "ðŸ‘¨", "ðŸ’™")
-
-    if any(sym in role_name_raw for sym in female_symbols):
-        return "female"
-    if any(sym in role_name_raw for sym in male_symbols):
-        return "male"
-
-    female_hints = FEMALE_ROLE_HINTS | EXTRA_FEMALE_ROLE_HINTS
-    male_hints = MALE_ROLE_HINTS | EXTRA_MALE_ROLE_HINTS
-
-    female_hit = any(hint_present_in_role_name(role_name, hint) for hint in female_hints)
-    male_hit = any(hint_present_in_role_name(role_name, hint) for hint in male_hints)
-    if female_hit and not male_hit:
-        return "female"
-    if male_hit and not female_hit:
-        return "male"
-    return None
-
-
-def detect_member_gender_from_roles(member: discord.Member) -> str | None:
-    guild_male_ids, guild_female_ids = get_guild_gender_role_ids(member.guild.id)
-    has_male_id = any(role.id in guild_male_ids for role in member.roles)
-    has_female_id = any(role.id in guild_female_ids for role in member.roles)
-    if has_male_id and not has_female_id:
-        return "male"
-    if has_female_id and not has_male_id:
-        return "female"
-    if has_male_id and has_female_id:
-        return None
-
-    sorted_roles = sorted(member.roles, key=lambda role: role.position, reverse=True)
-    guild_id = member.guild.id
-    for role in sorted_roles:
-        if role.is_default():
-            continue
-        hint = role_gender_hint(role, guild_id)
-        if hint is not None:
-            return hint
-    return None
 
 
 def append_with_char_budget(bucket: list[str], text: str, current_chars: int, max_chars: int) -> int:
@@ -5230,8 +4866,9 @@ async def handle_welcome_concierge_dm(message: discord.Message) -> bool:
     return True
 
 
-# AICrush implementation lives below. It maintains a persisted directed-affinity
-# index and ranks both likely crushes and likely admirers from that graph.
+# Small text helpers originally written for the old aicrush index. The
+# history-mining crush feature is gone (see crush_game.py); the alt-finder,
+# social stats and translation code still use these helpers.
 
 
 AICRUSH_ALIAS_STOP_WORDS = {
@@ -5260,64 +4897,6 @@ def _aicrush_is_valid_alias_token(token: str) -> bool:
     return token not in AICRUSH_ALIAS_STOP_WORDS
 
 
-def _build_member_aicrush_aliases(member: discord.Member) -> dict[str, list[str]]:
-    phrases: set[str] = set()
-    tokens: set[str] = set()
-    raw_names = [member.display_name, member.name]
-    for raw_name in raw_names:
-        normalized = normalize_aicrush_text(raw_name)
-        if not normalized:
-            continue
-        if len(normalized) >= 3 and normalized not in AICRUSH_ALIAS_STOP_WORDS:
-            phrases.add(normalized)
-        parts = [part for part in normalized.split() if _aicrush_is_valid_alias_token(part)]
-        tokens.update(parts)
-        if len(parts) >= 2:
-            merged = "".join(parts)
-            if len(merged) >= 4 and merged not in AICRUSH_ALIAS_STOP_WORDS:
-                phrases.add(merged)
-    return {"phrases": sorted(phrases), "tokens": sorted(tokens)}
-
-
-def get_guild_aicrush_alias_index(guild: discord.Guild) -> dict[str, Any]:
-    cached = AICRUSH_ALIAS_CACHE.get(guild.id)
-    now = time.monotonic()
-    if cached and now - cached[0] < 900:
-        return cached[1]
-
-    token_map: dict[str, set[int]] = defaultdict(set)
-    phrase_map: dict[str, set[int]] = defaultdict(set)
-    member_aliases: dict[int, dict[str, list[str]]] = {}
-    for member in guild.members:
-        if member.bot:
-            continue
-        aliases = _build_member_aicrush_aliases(member)
-        member_aliases[member.id] = aliases
-        for token in aliases["tokens"]:
-            token_map[token].add(member.id)
-        for phrase in aliases["phrases"]:
-            phrase_map[phrase].add(member.id)
-
-    index = {
-        "token_map": {token: sorted(ids) for token, ids in token_map.items()},
-        "phrase_map": {phrase: sorted(ids) for phrase, ids in phrase_map.items()},
-        "member_aliases": member_aliases,
-    }
-    AICRUSH_ALIAS_CACHE[guild.id] = (now, index)
-    return index
-
-
-def _aicrush_trim_counter_map(counter_map: dict[str, Any], limit: int) -> dict[str, Any]:
-    if len(counter_map) <= limit:
-        return counter_map
-    ordered = sorted(
-        counter_map.items(),
-        key=lambda item: float(item[1] or 0),
-        reverse=True,
-    )[:limit]
-    return {str(key): value for key, value in ordered}
-
-
 def _aicrush_append_unique_sample(bucket: list[str], text: str, limit: int) -> None:
     cleaned = " ".join(text.split()).strip()[:180]
     if not cleaned or cleaned in bucket:
@@ -5344,1136 +4923,6 @@ def _aicrush_resolve_reply_target_id(message: discord.Message) -> int | None:
     if cached is not None:
         return int(cached[0])
     return None
-
-
-def _aicrush_get_user_row(guild_state: dict[str, Any], member: discord.Member) -> dict[str, Any]:
-    users = guild_state.setdefault("users", {})
-    key = str(member.id)
-    row = users.get(key)
-    if not isinstance(row, dict):
-        row = {
-            "display_name": member.display_name,
-            "username": member.name,
-            "message_count": 0,
-            "last_message_ts": 0.0,
-            "topics": {},
-            "samples": [],
-            "aliases": {},
-        }
-        users[key] = row
-    row["display_name"] = member.display_name
-    row["username"] = member.name
-    if not isinstance(row.get("topics"), dict):
-        row["topics"] = {}
-    if not isinstance(row.get("samples"), list):
-        row["samples"] = []
-    row["aliases"] = _build_member_aicrush_aliases(member)
-    return row
-
-
-def _aicrush_update_user_profile(
-    guild_state: dict[str, Any],
-    member: discord.Member,
-    content: str,
-    created_ts: float,
-) -> None:
-    row = _aicrush_get_user_row(guild_state, member)
-    row["message_count"] = int(row.get("message_count", 0) or 0) + 1
-    row["last_message_ts"] = max(float(row.get("last_message_ts", 0.0) or 0.0), created_ts)
-    topics = row.get("topics", {})
-    if not isinstance(topics, dict):
-        topics = {}
-        row["topics"] = topics
-    for token in aicrush_tokenize(content)[:18]:
-        if not _aicrush_is_valid_alias_token(token):
-            continue
-        topics[token] = int(topics.get(token, 0) or 0) + 1
-    row["topics"] = _aicrush_trim_counter_map(topics, 32)
-    samples = row.get("samples", [])
-    if not isinstance(samples, list):
-        samples = []
-        row["samples"] = samples
-    _aicrush_append_unique_sample(samples, content, 10)
-
-
-def _aicrush_get_edge_row(
-    guild_state: dict[str, Any], source_id: int, target_id: int
-) -> dict[str, Any]:
-    edges = guild_state.setdefault("edges", {})
-    source_key = str(source_id)
-    source_edges = edges.get(source_key)
-    if not isinstance(source_edges, dict):
-        source_edges = {}
-        edges[source_key] = source_edges
-    target_key = str(target_id)
-    row = source_edges.get(target_key)
-    if not isinstance(row, dict):
-        row = {
-            "score": 0.0,
-            "mention_count": 0,
-            "reply_count": 0,
-            "name_hit_score": 0.0,
-            "copresence_score": 0.0,
-            "touch_count": 0,
-            "last_ts": 0.0,
-            "channels": {},
-            "samples": [],
-        }
-        source_edges[target_key] = row
-    if not isinstance(row.get("channels"), dict):
-        row["channels"] = {}
-    if not isinstance(row.get("samples"), list):
-        row["samples"] = []
-    return row
-
-
-def _aicrush_update_edge(
-    guild_state: dict[str, Any],
-    source_id: int,
-    target_id: int,
-    *,
-    score: float,
-    kind: str,
-    created_ts: float,
-    channel_id: int,
-    sample_text: str,
-) -> None:
-    if source_id == target_id or score <= 0:
-        return
-    row = _aicrush_get_edge_row(guild_state, source_id, target_id)
-    row["score"] = round(float(row.get("score", 0.0) or 0.0) + score, 4)
-    row["touch_count"] = int(row.get("touch_count", 0) or 0) + 1
-    row["last_ts"] = max(float(row.get("last_ts", 0.0) or 0.0), created_ts)
-    channels = row.get("channels", {})
-    channel_key = str(channel_id)
-    channels[channel_key] = int(channels.get(channel_key, 0) or 0) + 1
-    row["channels"] = _aicrush_trim_counter_map(channels, 8)
-    if kind == "mention":
-        row["mention_count"] = int(row.get("mention_count", 0) or 0) + 1
-    elif kind == "reply":
-        row["reply_count"] = int(row.get("reply_count", 0) or 0) + 1
-    elif kind == "name_hit":
-        row["name_hit_score"] = round(float(row.get("name_hit_score", 0.0) or 0.0) + score, 4)
-    elif kind == "copresence":
-        row["copresence_score"] = round(float(row.get("copresence_score", 0.0) or 0.0) + score, 4)
-    samples = row.get("samples", [])
-    if not isinstance(samples, list):
-        samples = []
-        row["samples"] = samples
-    _aicrush_append_unique_sample(samples, sample_text, 6)
-
-
-def _aicrush_extract_name_hit_targets(
-    guild: discord.Guild,
-    author_id: int,
-    content: str,
-    *,
-    direct_target_ids: set[int],
-) -> dict[int, float]:
-    if not content:
-        return {}
-    alias_index = get_guild_aicrush_alias_index(guild)
-    token_map = alias_index.get("token_map", {})
-    phrase_map = alias_index.get("phrase_map", {})
-    token_hits: dict[int, float] = defaultdict(float)
-    tokens = set(aicrush_tokenize(content))
-    for token in tokens:
-        candidate_ids = token_map.get(token)
-        if not isinstance(candidate_ids, list) or not candidate_ids or len(candidate_ids) > 2:
-            continue
-        for candidate_id in candidate_ids:
-            if candidate_id == author_id or candidate_id in direct_target_ids:
-                continue
-            token_hits[int(candidate_id)] += 0.35 if len(candidate_ids) == 1 else 0.18
-
-    padded = f" {content} "
-    for phrase, candidate_ids in phrase_map.items():
-        if not isinstance(candidate_ids, list) or not candidate_ids or len(candidate_ids) > 2:
-            continue
-        if len(phrase) < 4:
-            continue
-        if f" {phrase} " not in padded and phrase not in padded:
-            continue
-        for candidate_id in candidate_ids:
-            if candidate_id == author_id or candidate_id in direct_target_ids:
-                continue
-            token_hits[int(candidate_id)] += 0.75 if len(candidate_ids) == 1 else 0.4
-    return {
-        candidate_id: round(score, 4)
-        for candidate_id, score in token_hits.items()
-        if score >= 0.35
-    }
-
-
-def _aicrush_track_recent_channel_author(
-    guild_id: int,
-    channel_id: int,
-    author_id: int,
-    created_ts: float,
-) -> list[int]:
-    key = (guild_id, channel_id)
-    queue = AICRUSH_CHANNEL_RECENT_AUTHORS[key]
-    while queue and created_ts - queue[0][0] > AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS:
-        queue.popleft()
-    others = {other_author for _, other_author in queue if other_author != author_id}
-    queue.append((created_ts, author_id))
-    return list(others)
-
-
-def _aicrush_invalidate_result_cache(guild_id: int, user_ids: set[int]) -> None:
-    if not user_ids:
-        return
-    for cache_key in list(AICRUSH_RESULT_CACHE.keys()):
-        if cache_key[0] == guild_id and cache_key[1] in user_ids:
-            AICRUSH_RESULT_CACHE.pop(cache_key, None)
-
-
-def index_aicrush_message(message: discord.Message, *, backfill: bool = False) -> set[int]:
-    if message.guild is None or message.author.bot:
-        return set()
-    member = message.author if isinstance(message.author, discord.Member) else None
-    if member is None:
-        return set()
-    content = message.clean_content.strip()
-    if not content and not message.attachments:
-        return set()
-    if not content and message.attachments:
-        content = "[attachment]"
-
-    created_ts = message.created_at.timestamp()
-    guild_state = get_guild_aicrush_state(message.guild.id)
-    meta = guild_state.setdefault("meta", {})
-    channel_state = guild_state.setdefault("channels", {}).setdefault(str(message.channel.id), {})
-    channel_state["latest_message_id"] = max(
-        int(channel_state.get("latest_message_id", 0) or 0),
-        int(message.id),
-    )
-    existing_earliest = int(channel_state.get("earliest_message_id", 0) or 0)
-    channel_state["earliest_message_id"] = (
-        int(message.id)
-        if existing_earliest <= 0
-        else min(existing_earliest, int(message.id))
-    )
-    channel_state["last_message_ts"] = max(
-        float(channel_state.get("last_message_ts", 0.0) or 0.0),
-        created_ts,
-    )
-    if backfill:
-        meta["last_backfill_ts"] = time.time()
-    else:
-        meta["last_incremental_ts"] = time.time()
-    meta["last_indexed_message_ts"] = max(
-        float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-        created_ts,
-    )
-    meta["messages_indexed"] = int(meta.get("messages_indexed", 0) or 0) + 1
-
-    _aicrush_update_user_profile(guild_state, member, content, created_ts)
-    direct_target_ids = {
-        int(mentioned.id)
-        for mentioned in message.mentions
-        if not mentioned.bot and mentioned.id != member.id
-    }
-    reply_target_id = _aicrush_resolve_reply_target_id(message)
-    impacted_ids: set[int] = {member.id}
-
-    _aicrush_remember_message_author(int(message.id), int(member.id), created_ts)
-
-    recent_others = _aicrush_track_recent_channel_author(
-        message.guild.id,
-        message.channel.id,
-        member.id,
-        created_ts,
-    )
-    for other_id in recent_others[:10]:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            other_id,
-            score=0.08,
-            kind="copresence",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(other_id)
-
-    for target_id in direct_target_ids:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            target_id,
-            score=2.0,
-            kind="mention",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(target_id)
-
-    if reply_target_id is not None and reply_target_id != member.id:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            reply_target_id,
-            score=2.8,
-            kind="reply",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(reply_target_id)
-
-    normalized_content = normalize_aicrush_text(content)
-    for target_id, hit_score in _aicrush_extract_name_hit_targets(
-        message.guild,
-        member.id,
-        normalized_content,
-        direct_target_ids=direct_target_ids,
-    ).items():
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            target_id,
-            score=hit_score,
-            kind="name_hit",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(target_id)
-
-    _mark_aicrush_dirty()
-    _aicrush_invalidate_result_cache(message.guild.id, impacted_ids)
-    return impacted_ids
-
-
-async def run_aicrush_backfill(
-    guild: discord.Guild,
-    *,
-    message_budget: int | None = None,
-    time_budget_seconds: float | None = None,
-) -> dict[str, Any]:
-    guild_state = get_guild_aicrush_state(guild.id)
-    channels = get_readable_text_channels(guild)
-    if AICRUSH_MAX_CHANNELS > 0:
-        channels = channels[:AICRUSH_MAX_CHANNELS]
-    channel_rows = guild_state.setdefault("channels", {})
-    for channel in channels:
-        channel_rows.setdefault(
-            str(channel.id),
-            {
-                "latest_message_id": 0,
-                "earliest_message_id": 0,
-                "last_message_ts": 0.0,
-                "before_message_id": 0,
-                "fully_scanned": False,
-                "last_backfill_ts": 0.0,
-            },
-        )
-
-    budget_remaining = max(200, int(message_budget or AICRUSH_BACKFILL_MESSAGE_BUDGET))
-    end_time = time.monotonic() + float(
-        time_budget_seconds or AICRUSH_BACKFILL_TIME_BUDGET_SECONDS
-    )
-    fetched_messages: list[discord.Message] = []
-    touched_channel_ids: set[int] = set()
-    backfill_passes = 0
-    total_fetched = 0
-
-    while budget_remaining > 0 and time.monotonic() < end_time:
-        backfill_passes += 1
-        progress_this_pass = 0
-        channel_priority = sorted(
-            channels,
-            key=lambda channel: (
-                1 if bool(channel_rows.get(str(channel.id), {}).get("fully_scanned")) else 0,
-                float(channel_rows.get(str(channel.id), {}).get("last_backfill_ts", 0.0) or 0.0),
-            ),
-        )
-        for channel in channel_priority:
-            if budget_remaining <= 0 or time.monotonic() >= end_time:
-                break
-            row = channel_rows.setdefault(str(channel.id), {})
-            if bool(row.get("fully_scanned")):
-                continue
-            per_channel_limit = min(max(50, AICRUSH_SCAN_PER_CHANNEL), budget_remaining)
-            history_kwargs: dict[str, Any] = {"limit": per_channel_limit}
-            before_message_id = int(row.get("before_message_id", 0) or 0)
-            if before_message_id <= 0:
-                before_message_id = int(row.get("earliest_message_id", 0) or 0)
-            if before_message_id > 0:
-                history_kwargs["before"] = discord.Object(id=before_message_id)
-            batch: list[discord.Message] = []
-            try:
-                async for msg in channel.history(**history_kwargs):
-                    if not msg.author.bot:
-                        batch.append(msg)
-            except (discord.Forbidden, discord.HTTPException):
-                continue
-            row["last_backfill_ts"] = time.time()
-            if not batch:
-                row["fully_scanned"] = True
-                continue
-            oldest_id = min(int(msg.id) for msg in batch)
-            row["before_message_id"] = oldest_id
-            row["earliest_message_id"] = (
-                oldest_id
-                if int(row.get("earliest_message_id", 0) or 0) <= 0
-                else min(int(row.get("earliest_message_id", 0) or 0), oldest_id)
-            )
-            if len(batch) < per_channel_limit:
-                row["fully_scanned"] = True
-            fetched_messages.extend(batch)
-            budget_remaining -= len(batch)
-            progress_this_pass += len(batch)
-            total_fetched += len(batch)
-            touched_channel_ids.add(channel.id)
-            if (
-                AICRUSH_SCAN_PAUSE_EVERY > 0
-                and AICRUSH_SCAN_PAUSE_SECONDS > 0
-                and total_fetched % AICRUSH_SCAN_PAUSE_EVERY < len(batch)
-            ):
-                await asyncio.sleep(AICRUSH_SCAN_PAUSE_SECONDS)
-        if progress_this_pass <= 0:
-            break
-
-    fetched_messages.sort(key=lambda msg: (msg.created_at.timestamp(), int(msg.id)))
-    touched_user_ids: set[int] = set()
-    for msg in fetched_messages:
-        touched_user_ids.update(index_aicrush_message(msg, backfill=True))
-
-    channels_total = len(channels)
-    fully_scanned = sum(
-        1
-        for row in channel_rows.values()
-        if isinstance(row, dict) and bool(row.get("fully_scanned"))
-    )
-    meta = guild_state.setdefault("meta", {})
-    meta["last_backfill_ts"] = time.time()
-    _mark_aicrush_dirty()
-    _aicrush_invalidate_result_cache(guild.id, touched_user_ids)
-    return {
-        "scanned_messages": len(fetched_messages),
-        "channels_considered": channels_total,
-        "channels_touched": len(touched_channel_ids),
-        "channels_fully_scanned": fully_scanned,
-        "messages_indexed": int(meta.get("messages_indexed", 0) or 0),
-        "passes": backfill_passes,
-    }
-
-
-def _aicrush_edge_total_score(edge: dict[str, Any] | None) -> float:
-    if not isinstance(edge, dict):
-        return 0.0
-    return max(0.0, float(edge.get("score", 0.0) or 0.0))
-
-
-def _aicrush_topic_similarity(
-    left_topics: dict[str, int],
-    right_topics: dict[str, int],
-) -> float:
-    if not left_topics or not right_topics:
-        return 0.0
-    overlap = set(left_topics).intersection(right_topics)
-    if not overlap:
-        return 0.0
-    numerator = sum(min(int(left_topics[key]), int(right_topics[key])) for key in overlap)
-    denominator = max(
-        1,
-        sum(int(left_topics[key]) for key in left_topics)
-        + sum(int(right_topics[key]) for key in right_topics),
-    )
-    return round((2.0 * numerator) / denominator, 4)
-
-
-def _aicrush_merge_samples(*sample_groups: list[str], limit: int) -> list[str]:
-    merged: list[str] = []
-    for group in sample_groups:
-        for sample in group:
-            _aicrush_append_unique_sample(merged, sample, limit)
-    return merged[:limit]
-
-
-def _aicrush_merge_ranked_channel_ids(*channel_maps: dict[str, Any], limit: int) -> list[int]:
-    merged: Counter[int] = Counter()
-    for channel_map in channel_maps:
-        if not isinstance(channel_map, dict):
-            continue
-        for channel_key, raw_count in channel_map.items():
-            try:
-                channel_id = int(channel_key)
-                count = max(0, int(raw_count or 0))
-            except (TypeError, ValueError):
-                continue
-            if channel_id > 0 and count > 0:
-                merged[channel_id] += count
-    return [channel_id for channel_id, _ in merged.most_common(max(1, limit))]
-
-
-@dataclass
-class AICrushContext:
-    target_message_count: int
-    scanned_messages: int
-    target_topics: list[str]
-    outgoing_affinity: dict[int, float]
-    incoming_affinity: dict[int, float]
-    name_hit_affinity: dict[int, float]
-    reverse_name_hit_affinity: dict[int, float]
-    candidate_samples: dict[int, list[str]]
-    target_samples: list[str]
-    scan_coverage: dict[str, Any]
-    data_freshness_ts: float
-    outbound_counts: dict[int, int]
-    inbound_counts: dict[int, int]
-    topic_overlap: dict[int, float]
-    candidate_evidence: dict[int, dict[str, Any]]
-
-
-async def collect_aicrush_interactions(
-    guild: discord.Guild, target_user_id: int
-) -> "AICrushContext":
-    guild_state = get_guild_aicrush_state(guild.id)
-    users = guild_state.get("users", {})
-    edges = guild_state.get("edges", {})
-    target_row = users.get(str(target_user_id), {}) if isinstance(users, dict) else {}
-    target_topics_raw = target_row.get("topics", {}) if isinstance(target_row, dict) else {}
-    if not isinstance(target_topics_raw, dict):
-        target_topics_raw = {}
-    target_samples = target_row.get("samples", []) if isinstance(target_row, dict) else []
-    if not isinstance(target_samples, list):
-        target_samples = []
-
-    outgoing_edges = edges.get(str(target_user_id), {}) if isinstance(edges, dict) else {}
-    if not isinstance(outgoing_edges, dict):
-        outgoing_edges = {}
-
-    outgoing_affinity: dict[int, float] = {}
-    incoming_affinity: dict[int, float] = {}
-    name_hit_affinity: dict[int, float] = {}
-    reverse_name_hit_affinity: dict[int, float] = {}
-    candidate_samples: dict[int, list[str]] = {}
-    outbound_counts: dict[int, int] = {}
-    inbound_counts: dict[int, int] = {}
-    topic_overlap: dict[int, float] = {}
-    candidate_evidence: dict[int, dict[str, Any]] = {}
-    candidate_ids: set[int] = set()
-
-    for target_key, edge in outgoing_edges.items():
-        if not isinstance(edge, dict):
-            continue
-        try:
-            candidate_id = int(target_key)
-        except (TypeError, ValueError):
-            continue
-        if candidate_id == target_user_id:
-            continue
-        outgoing_affinity[candidate_id] = _aicrush_edge_total_score(edge)
-        name_hit_affinity[candidate_id] = float(edge.get("name_hit_score", 0.0) or 0.0)
-        outbound_counts[candidate_id] = int(edge.get("touch_count", 0) or 0)
-        candidate_ids.add(candidate_id)
-
-    if isinstance(edges, dict):
-        for source_key, source_edges in edges.items():
-            if not isinstance(source_edges, dict):
-                continue
-            edge = source_edges.get(str(target_user_id))
-            if not isinstance(edge, dict):
-                continue
-            try:
-                source_id = int(source_key)
-            except (TypeError, ValueError):
-                continue
-            if source_id == target_user_id:
-                continue
-            incoming_affinity[source_id] = _aicrush_edge_total_score(edge)
-            reverse_name_hit_affinity[source_id] = float(edge.get("name_hit_score", 0.0) or 0.0)
-            inbound_counts[source_id] = int(edge.get("touch_count", 0) or 0)
-            candidate_ids.add(source_id)
-
-    for candidate_id in candidate_ids:
-        candidate_row = users.get(str(candidate_id), {}) if isinstance(users, dict) else {}
-        candidate_topics = candidate_row.get("topics", {}) if isinstance(candidate_row, dict) else {}
-        if not isinstance(candidate_topics, dict):
-            candidate_topics = {}
-        topic_overlap[candidate_id] = _aicrush_topic_similarity(target_topics_raw, candidate_topics)
-        out_edge = outgoing_edges.get(str(candidate_id), {}) if isinstance(outgoing_edges, dict) else {}
-        in_edge = (
-            edges.get(str(candidate_id), {}).get(str(target_user_id), {})
-            if isinstance(edges, dict) and isinstance(edges.get(str(candidate_id)), dict)
-            else {}
-        )
-        candidate_samples[candidate_id] = _aicrush_merge_samples(
-            out_edge.get("samples", []) if isinstance(out_edge, dict) else [],
-            in_edge.get("samples", []) if isinstance(in_edge, dict) else [],
-            candidate_row.get("samples", []) if isinstance(candidate_row, dict) else [],
-            limit=8,
-        )
-        candidate_evidence[candidate_id] = {
-            "outgoing_mentions": int(out_edge.get("mention_count", 0) or 0)
-            if isinstance(out_edge, dict)
-            else 0,
-            "incoming_mentions": int(in_edge.get("mention_count", 0) or 0)
-            if isinstance(in_edge, dict)
-            else 0,
-            "outgoing_replies": int(out_edge.get("reply_count", 0) or 0)
-            if isinstance(out_edge, dict)
-            else 0,
-            "incoming_replies": int(in_edge.get("reply_count", 0) or 0)
-            if isinstance(in_edge, dict)
-            else 0,
-            "outgoing_copresence": float(out_edge.get("copresence_score", 0.0) or 0.0)
-            if isinstance(out_edge, dict)
-            else 0.0,
-            "incoming_copresence": float(in_edge.get("copresence_score", 0.0) or 0.0)
-            if isinstance(in_edge, dict)
-            else 0.0,
-            "outgoing_last_ts": float(out_edge.get("last_ts", 0.0) or 0.0)
-            if isinstance(out_edge, dict)
-            else 0.0,
-            "incoming_last_ts": float(in_edge.get("last_ts", 0.0) or 0.0)
-            if isinstance(in_edge, dict)
-            else 0.0,
-            "channel_ids": _aicrush_merge_ranked_channel_ids(
-                out_edge.get("channels", {}) if isinstance(out_edge, dict) else {},
-                in_edge.get("channels", {}) if isinstance(in_edge, dict) else {},
-                limit=4,
-            ),
-        }
-
-    channels = guild_state.get("channels", {})
-    channels_total = len(channels) if isinstance(channels, dict) else 0
-    channels_fully_scanned = 0
-    if isinstance(channels, dict):
-        channels_fully_scanned = sum(
-            1
-            for row in channels.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_state.get("meta", {})
-    freshness_ts = max(
-        float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-        float(meta.get("last_backfill_ts", 0.0) or 0.0),
-    )
-    return AICrushContext(
-        target_message_count=int(target_row.get("message_count", 0) or 0) if isinstance(target_row, dict) else 0,
-        scanned_messages=int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
-        target_topics=[
-            topic
-            for topic, _ in sorted(
-                target_topics_raw.items(), key=lambda item: int(item[1]), reverse=True
-            )[:8]
-        ],
-        outgoing_affinity=outgoing_affinity,
-        incoming_affinity=incoming_affinity,
-        name_hit_affinity=name_hit_affinity,
-        reverse_name_hit_affinity=reverse_name_hit_affinity,
-        candidate_samples=candidate_samples,
-        target_samples=target_samples[:10],
-        scan_coverage={
-            "channels_total": channels_total,
-            "channels_fully_scanned": channels_fully_scanned,
-            "messages_indexed": int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
-        },
-        data_freshness_ts=freshness_ts,
-        outbound_counts=outbound_counts,
-        inbound_counts=inbound_counts,
-        topic_overlap=topic_overlap,
-        candidate_evidence=candidate_evidence,
-    )
-
-
-def aicrush_recency_weight(reference_ts: float, event_ts: float) -> float:
-    age_hours = max(0.0, (reference_ts - event_ts) / 3600)
-    return max(0.25, pow(0.965, age_hours))
-
-
-def _aicrush_gender_compatibility_bonus(
-    target_gender: str | None, candidate_gender: str | None
-) -> float:
-    if target_gender is None or candidate_gender is None:
-        return 0.0
-    if target_gender != candidate_gender:
-        return 0.7
-    return -0.15
-
-
-def _aicrush_confidence_from_pool(candidates: list[dict[str, Any]]) -> tuple[float, str]:
-    if not candidates:
-        return 0.0, "none"
-    top = float(candidates[0].get("heuristic_score", 0.0))
-    second = float(candidates[1].get("heuristic_score", 0.0)) if len(candidates) > 1 else 0.0
-    dominance = top / max(0.1, top + second)
-    evidence = min(1.0, float(candidates[0].get("evidence_density", 0.0)))
-    confidence = max(0.08, min(0.97, (dominance * 0.55) + (evidence * 0.45)))
-    if confidence >= 0.8:
-        band = "high"
-    elif confidence >= 0.58:
-        band = "medium"
-    else:
-        band = "low"
-    return confidence, band
-
-
-async def build_aicrush_directional_candidate_pool(
-    guild: discord.Guild,
-    target_member: discord.Member,
-    context: "AICrushContext",
-    *,
-    direction: Literal["crush", "admirer"],
-    limit: int = 8,
-) -> tuple[list[dict[str, Any]], str | None]:
-    target_gender = detect_member_gender_from_roles(target_member)
-    expected_gender = None
-    if target_gender == "male":
-        expected_gender = "female"
-    elif target_gender == "female":
-        expected_gender = "male"
-
-    candidate_ids = set(context.outgoing_affinity).union(context.incoming_affinity)
-    ranked: list[dict[str, Any]] = []
-    for candidate_id in candidate_ids:
-        if candidate_id == target_member.id:
-            continue
-        candidate = guild.get_member(candidate_id)
-        if candidate is None:
-            try:
-                candidate = await guild.fetch_member(candidate_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                continue
-        if candidate.bot:
-            continue
-
-        out_score = float(context.outgoing_affinity.get(candidate_id, 0.0))
-        in_score = float(context.incoming_affinity.get(candidate_id, 0.0))
-        name_score = float(context.name_hit_affinity.get(candidate_id, 0.0))
-        reverse_name_score = float(context.reverse_name_hit_affinity.get(candidate_id, 0.0))
-        overlap_score = float(context.topic_overlap.get(candidate_id, 0.0))
-        reciprocal_score = min(out_score, in_score)
-        outgoing_touches = int(context.outbound_counts.get(candidate_id, 0))
-        incoming_touches = int(context.inbound_counts.get(candidate_id, 0))
-        touch_volume = outgoing_touches + incoming_touches
-        evidence = context.candidate_evidence.get(candidate_id, {})
-        outgoing_mentions = int(evidence.get("outgoing_mentions", 0) or 0)
-        incoming_mentions = int(evidence.get("incoming_mentions", 0) or 0)
-        outgoing_replies = int(evidence.get("outgoing_replies", 0) or 0)
-        incoming_replies = int(evidence.get("incoming_replies", 0) or 0)
-        outgoing_copresence = float(evidence.get("outgoing_copresence", 0.0) or 0.0)
-        incoming_copresence = float(evidence.get("incoming_copresence", 0.0) or 0.0)
-        recent_signal_ts = max(
-            float(evidence.get("outgoing_last_ts", 0.0) or 0.0),
-            float(evidence.get("incoming_last_ts", 0.0) or 0.0),
-        )
-        recency_bonus = (
-            aicrush_recency_weight(max(context.data_freshness_ts, time.time()), recent_signal_ts)
-            if recent_signal_ts > 0
-            else 0.25
-        )
-        candidate_gender = detect_member_gender_from_roles(candidate)
-        preferred_gender_match = (
-            expected_gender is not None
-            and candidate_gender is not None
-            and candidate_gender == expected_gender
-        )
-        gender_bonus = _aicrush_gender_compatibility_bonus(target_gender, candidate_gender)
-        if direction == "crush":
-            direction_score = out_score
-            heuristic_score = (
-                out_score * 1.18
-                + in_score * 0.28
-                + reciprocal_score * 0.92
-                + name_score * 0.75
-                + overlap_score * 1.45
-                + min(1.5, touch_volume * 0.08)
-                + min(0.9, outgoing_replies * 0.09)
-                + min(0.45, outgoing_mentions * 0.05)
-                + min(0.4, outgoing_copresence * 0.35)
-                + recency_bonus * 0.45
-                + gender_bonus
-            )
-        else:
-            direction_score = in_score
-            heuristic_score = (
-                in_score * 1.24
-                + out_score * 0.18
-                + reciprocal_score * 0.88
-                + reverse_name_score * 0.85
-                + overlap_score * 1.25
-                + min(1.4, touch_volume * 0.07)
-                + min(0.9, incoming_replies * 0.1)
-                + min(0.45, incoming_mentions * 0.05)
-                + min(0.4, incoming_copresence * 0.35)
-                + recency_bonus * 0.45
-                + gender_bonus * 0.8
-            )
-        evidence_density = min(
-            1.0,
-            (
-                direction_score
-                + reciprocal_score
-                + name_score
-                + reverse_name_score
-                + (touch_volume * 0.14)
-                + (overlap_score * 2.4)
-                + ((outgoing_mentions + incoming_mentions) * 0.1)
-                + ((outgoing_replies + incoming_replies) * 0.12)
-                + (recency_bonus * 0.85)
-            ) / 9.0,
-        )
-        ranked.append(
-            {
-                "member": candidate,
-                "direction": direction,
-                "direction_score": round(direction_score, 4),
-                "heuristic_score": round(heuristic_score, 4),
-                "outgoing_score": round(out_score, 4),
-                "incoming_score": round(in_score, 4),
-                "name_score": round(name_score, 4),
-                "reverse_name_score": round(reverse_name_score, 4),
-                "topic_overlap": round(overlap_score, 4),
-                "reciprocal_score": round(reciprocal_score, 4),
-                "outgoing": outgoing_touches,
-                "incoming": incoming_touches,
-                "touch_volume": touch_volume,
-                "evidence_density": round(evidence_density, 4),
-                "candidate_gender": candidate_gender,
-                "preferred_gender_match": preferred_gender_match,
-                "samples": context.candidate_samples.get(candidate_id, []),
-                "outgoing_mentions": outgoing_mentions,
-                "incoming_mentions": incoming_mentions,
-                "outgoing_replies": outgoing_replies,
-                "incoming_replies": incoming_replies,
-                "outgoing_copresence": round(outgoing_copresence, 4),
-                "incoming_copresence": round(incoming_copresence, 4),
-                "recency_bonus": round(recency_bonus, 4),
-                "channel_ids": evidence.get("channel_ids", []),
-            }
-        )
-
-    ranked = [
-        row
-        for row in ranked
-        if float(row.get("direction_score", 0.0)) > 0
-        or float(row.get("heuristic_score", 0.0)) > 0.75
-    ]
-    ranked.sort(
-        key=lambda row: (
-            -float(row.get("heuristic_score", 0.0)),
-            -float(row.get("direction_score", 0.0)),
-            -float(row.get("evidence_density", 0.0)),
-        )
-    )
-    return ranked[: max(1, limit)], target_gender
-
-
-def _aicrush_rank_schema() -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "aicrush_pick",
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "picked_user_id": {"type": "integer"},
-                    "confidence": {"type": "number"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["picked_user_id", "confidence", "reason"],
-                "additionalProperties": False,
-            },
-        },
-    }
-
-
-async def rerank_aicrush_candidates_with_ai(
-    target_member: discord.Member,
-    *,
-    target_gender: str | None,
-    context: "AICrushContext",
-    candidates: list[dict[str, Any]],
-    direction: Literal["crush", "admirer"],
-) -> tuple[int | None, str, float]:
-    if len(candidates) < 2:
-        return None, "", 0.0
-
-    allowed_ids = {
-        int(row["member"].id)
-        for row in candidates
-        if isinstance(row.get("member"), discord.Member)
-    }
-    if len(allowed_ids) < 2:
-        return None, "", 0.0
-
-    target_para = lines_to_paragraph(
-        context.target_samples,
-        int(AICRUSH_MAX_CONTEXT_CHARS * 0.32),
-    )
-    candidate_chunks: list[str] = []
-    for row in candidates[:7]:
-        candidate = row.get("member")
-        if not isinstance(candidate, discord.Member):
-            continue
-        cid = int(candidate.id)
-        candidate_para = lines_to_paragraph(
-            row.get("samples", []),
-            int(AICRUSH_MAX_CONTEXT_CHARS * 0.14),
-        )
-        candidate_chunks.append(
-            (
-                f"- user_id: {cid}\n"
-                f"  name: {candidate.display_name}\n"
-                f"  direction: {direction}\n"
-                f"  heuristic_score: {float(row.get('heuristic_score', 0.0)):.3f}\n"
-                f"  direction_score: {float(row.get('direction_score', 0.0)):.3f}\n"
-                f"  outgoing_score: {float(row.get('outgoing_score', 0.0)):.3f}\n"
-                f"  incoming_score: {float(row.get('incoming_score', 0.0)):.3f}\n"
-                f"  name_score: {float(row.get('name_score', 0.0)):.3f}\n"
-                f"  reverse_name_score: {float(row.get('reverse_name_score', 0.0)):.3f}\n"
-                f"  topic_overlap: {float(row.get('topic_overlap', 0.0)):.3f}\n"
-                f"  evidence_density: {float(row.get('evidence_density', 0.0)):.3f}\n"
-                f"  candidate_context: {candidate_para or '(limited)'}"
-            )
-        )
-    if len(candidate_chunks) < 2:
-        return None, "", 0.0
-
-    direction_instruction = (
-        "Pick who the target member most likely has a crush on."
-        if direction == "crush"
-        else "Pick who most likely has a crush on the target member."
-    )
-    prompt = (
-        "Rank a playful Discord crush candidate from evidence only.\n"
-        f"{direction_instruction}\n"
-        "Use replies, mentions, plain-text name references, mutuality, and topic overlap.\n"
-        "Treat gender hint only as a soft boost. Do not force it.\n"
-        "Return only the required JSON fields.\n\n"
-        f"Target member: {target_member.display_name}\n"
-        f"Target gender hint: {target_gender or 'unknown'}\n"
-        f"Target topics: {', '.join(context.target_topics) or 'limited'}\n"
-        f"Target samples: {target_para or '(limited)'}\n\n"
-        "Candidates:\n"
-        + "\n".join(candidate_chunks)
-    )
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are an evidence-based ranking assistant for a Discord relationship inference feature. "
-                "Be conservative, prefer interaction evidence over speculation, and avoid certainty claims."
-            ),
-        },
-        {"role": "user", "content": prompt},
-    ]
-
-    payload: dict[str, Any] | None = None
-    if GROQ_API_KEY:
-        try:
-            raw = await request_groq_completion(
-                messages,
-                max_tokens=180,
-                temperature=0.1,
-                model_override=AICRUSH_RANK_MODEL or None,
-                fallback_models=AICRUSH_FALLBACK_MODELS,
-                response_format=_aicrush_rank_schema(),
-                include_fallback_notice=False,
-            )
-            payload = _extract_first_json_object(raw)
-        except Exception:
-            payload = None
-    if payload is None:
-        try:
-            raw = await request_ai_completion(
-                messages,
-                max_tokens=180,
-                temperature=0.15,
-                policy_key=f"aicrush_ranker_{direction}",
-                model_override=(AICRUSH_RANK_MODEL or None) if AI_PROVIDER == "groq" else None,
-                fallback_models=AICRUSH_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-                include_fallback_notice=False,
-            )
-        except Exception:
-            return None, "", 0.0
-        payload = _extract_first_json_object(raw)
-    if not isinstance(payload, dict):
-        return None, "", 0.0
-
-    try:
-        picked_id = int(payload.get("picked_user_id"))
-    except (TypeError, ValueError):
-        return None, "", 0.0
-    if picked_id not in allowed_ids:
-        return None, "", 0.0
-    try:
-        confidence = max(0.0, min(1.0, float(payload.get("confidence", 0.0) or 0.0)))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    reason = " ".join(str(payload.get("reason", "")).split()).strip()[:260]
-    return picked_id, reason, confidence
-
-
-def _aicrush_pick_row(
-    candidates: list[dict[str, Any]],
-    picked_id: int | None,
-) -> dict[str, Any] | None:
-    if not candidates:
-        return None
-    if picked_id is None:
-        return candidates[0]
-    for row in candidates:
-        member = row.get("member")
-        if isinstance(member, discord.Member) and int(member.id) == picked_id:
-            return row
-    return candidates[0]
-
-
-def _aicrush_direction_summary(label: str, row: dict[str, Any] | None) -> str:
-    if row is None:
-        return f"{label}: no clear signal yet"
-    member = row.get("member")
-    if not isinstance(member, discord.Member):
-        return f"{label}: unresolved"
-    return (
-        f"{label}: {member.display_name} | out `{float(row.get('outgoing_score', 0.0)):.2f}` | "
-        f"in `{float(row.get('incoming_score', 0.0)):.2f}` | name `{float(row.get('name_score', 0.0) or row.get('reverse_name_score', 0.0)):.2f}`"
-    )
-
-
-def _aicrush_channel_names(guild: discord.Guild, channel_ids: list[int], limit: int = 3) -> str:
-    names: list[str] = []
-    for raw_channel_id in channel_ids[: max(1, limit)]:
-        try:
-            channel_id = int(raw_channel_id)
-        except (TypeError, ValueError):
-            continue
-        channel = guild.get_channel(channel_id)
-        if isinstance(channel, (discord.TextChannel, discord.Thread)):
-            names.append(f"#{channel.name}")
-    return ", ".join(names) if names else "cross-channel"
-
-
-def _aicrush_sample_texture(samples: list[str], limit: int = 2) -> str:
-    texture: list[str] = []
-    for raw_sample in samples[: max(1, limit)]:
-        cleaned = " ".join(str(raw_sample).split()).strip()
-        if not cleaned:
-            continue
-        if len(cleaned) > 90:
-            cleaned = cleaned[:87].rstrip() + "..."
-        quoted = f"\"{cleaned}\""
-        if quoted not in texture:
-            texture.append(quoted)
-    return " | ".join(texture) if texture else "limited sample text"
-
-
-def _aicrush_direction_evidence_line(
-    target_member: discord.Member,
-    *,
-    label: str,
-    row: dict[str, Any] | None,
-) -> str:
-    if row is None:
-        return f"{label}: no concentrated directional signal yet."
-    member = row.get("member")
-    if not isinstance(member, discord.Member):
-        return f"{label}: unresolved candidate."
-    if label == "Likely crush":
-        replies = int(row.get("outgoing_replies", 0) or 0)
-        mentions = int(row.get("outgoing_mentions", 0) or 0)
-        name_hits = float(row.get("name_score", 0.0) or 0.0)
-        actor_text = f"{target_member.display_name} -> {member.display_name}"
-    else:
-        replies = int(row.get("incoming_replies", 0) or 0)
-        mentions = int(row.get("incoming_mentions", 0) or 0)
-        name_hits = float(row.get("reverse_name_score", 0.0) or 0.0)
-        actor_text = f"{member.display_name} -> {target_member.display_name}"
-    return (
-        f"{label}: {actor_text} | replies `{replies}` | mentions `{mentions}` | "
-        f"name hits `{name_hits:.2f}` | topic overlap `{float(row.get('topic_overlap', 0.0)):.2f}` | "
-        f"mutual traffic `{int(row.get('touch_volume', 0) or 0)}` | "
-        f"shared channels `{_aicrush_channel_names(target_member.guild, row.get('channel_ids', []))}`."
-    )
-
-
-async def build_aicrush_pair_explanation(
-    target_member: discord.Member,
-    *,
-    crush_row: dict[str, Any] | None,
-    admirer_row: dict[str, Any] | None,
-    context: "AICrushContext",
-    crush_confidence: float,
-    admirer_confidence: float,
-) -> str:
-    target_topics = ", ".join(context.target_topics[:6]) or "limited topic evidence"
-    target_texture = _aicrush_sample_texture(context.target_samples, limit=2)
-    crush_texture = _aicrush_sample_texture(
-        crush_row.get("samples", []) if isinstance(crush_row, dict) else [],
-        limit=2,
-    )
-    admirer_texture = _aicrush_sample_texture(
-        admirer_row.get("samples", []) if isinstance(admirer_row, dict) else [],
-        limit=2,
-    )
-    local_reason = "\n".join(
-        [
-            _aicrush_direction_evidence_line(
-                target_member,
-                label="Likely crush",
-                row=crush_row,
-            ),
-            _aicrush_direction_evidence_line(
-                target_member,
-                label="Likely admirer",
-                row=admirer_row,
-            ),
-            f"Target chat themes: {target_topics}.",
-            f"Target sample texture: {target_texture}.",
-            f"Candidate sample texture: crush {crush_texture}; admirer {admirer_texture}.",
-        ]
-    )
-    if not GROQ_API_KEY and not is_ai_configured():
-        return local_reason
-
-    prompt = (
-        "Rewrite the evidence summary into a detailed Discord crush explanation.\n"
-        "Keep it to 4-6 short lines, evidence-first, fun-only, no explicit content, and no certainty claims.\n"
-        "Do not invent facts. Reuse the supplied signals, channels, themes, and sample texture.\n"
-        "Mention uncertainty if the evidence feels sparse.\n"
-        f"Target: {target_member.display_name}\n"
-        f"Crush confidence: {crush_confidence:.2f}\n"
-        f"Admirer confidence: {admirer_confidence:.2f}\n"
-        "Evidence summary:\n"
-        f"{local_reason}"
-    )
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You write evidence-based Discord feature copy. Keep it playful but grounded in the supplied chat evidence, "
-                "avoid harsh claims, and mention uncertainty when evidence is sparse."
-            ),
-        },
-        {"role": "user", "content": prompt},
-    ]
-    try:
-        if GROQ_API_KEY:
-            return await request_groq_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.45,
-                model_override=AICRUSH_EXPLAIN_MODEL or None,
-                fallback_models=AICRUSH_FALLBACK_MODELS,
-            )
-        return await request_ai_completion(
-            messages,
-            max_tokens=220,
-            temperature=0.45,
-            policy_key="aicrush_explain",
-            model_override=(AICRUSH_EXPLAIN_MODEL or None) if AI_PROVIDER == "groq" else None,
-            fallback_models=AICRUSH_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-        )
-    except Exception:
-        return local_reason
 
 
 def _altfinder_name_aliases(display_name: str, username: str) -> dict[str, list[str]]:
@@ -7512,6 +5961,7 @@ async def rerank_altfinder_candidates_with_ai(
                 fallback_models=ALTFINDER_FALLBACK_MODELS,
                 response_format=_altfinder_rank_schema(),
                 include_fallback_notice=False,
+                feature="altfinder_rank",
             )
         else:
             raw = await request_ai_completion(
@@ -7784,6 +6234,7 @@ async def build_altfinder_investigation_summary(
                 model_override=ALTFINDER_EXPLAIN_MODEL or None,
                 fallback_models=ALTFINDER_FALLBACK_MODELS,
                 include_fallback_notice=False,
+                feature="altfinder_explain",
             )
         return await request_ai_completion(
             messages,
@@ -8587,6 +7038,7 @@ async def rerank_socialintel_duo_candidates_with_ai(
                 fallback_models=SOCIALINTEL_FALLBACK_MODELS,
                 response_format=_socialintel_rank_schema("socialintel_duo_rank"),
                 include_fallback_notice=False,
+                feature="socialintel_duo_rank",
             )
         else:
             raw = await request_ai_completion(
@@ -11179,7 +9631,7 @@ def _sanitize_business_state(payload: Any) -> dict[str, Any]:
 
 def load_business_state() -> None:
     global BUSINESS_STATE, BUSINESS_STATE_DIRTY
-    payload = read_json(BUSINESS_STATE_FILE)
+    payload = read_state(BUSINESS_STATE_KEY)
     BUSINESS_STATE = _sanitize_business_state(payload)
     BUSINESS_STATE_DIRTY = False
 
@@ -11197,7 +9649,7 @@ async def flush_business_state(force: bool = False) -> None:
         if not force and not BUSINESS_STATE_DIRTY:
             return
         try:
-            persisted = write_json(BUSINESS_STATE_FILE, BUSINESS_STATE)
+            persisted = write_state(BUSINESS_STATE_KEY, BUSINESS_STATE)
             if persisted:
                 BUSINESS_STATE_DIRTY = False
         except Exception:
@@ -13511,7 +11963,7 @@ def load_capabilities_overrides(*, force: bool = False) -> dict[str, Any]:
     global CAPABILITIES_OVERRIDES_CACHE_MTIME
     ensure_data_files()
     now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    mtime = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     mtime_unchanged = abs(mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) < 1e-6
     if (
         not force
@@ -13520,19 +11972,15 @@ def load_capabilities_overrides(*, force: bool = False) -> dict[str, Any]:
         and (now - CAPABILITIES_OVERRIDES_CACHE_TS) < CAPABILITIES_CACHE_TTL_SECONDS
     ):
         return CAPABILITIES_OVERRIDES_CACHE
-    try:
-        raw = json.loads(CAPABILITIES_OVERRIDES_FILE.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as error:
-        print(f"[CAPABILITY OVERRIDES LOAD ERROR] {error}")
+    raw = STORAGE.get(CAPABILITIES_OVERRIDES_KEY)
+    if raw is None:
+        print("[CAPABILITY OVERRIDES LOAD ERROR] stored overrides are missing or unreadable; using defaults")
         raw = _default_capabilities_overrides_payload()
-        try:
-            CAPABILITIES_OVERRIDES_FILE.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-        except OSError:
-            pass
+        STORAGE.set(CAPABILITIES_OVERRIDES_KEY, raw)
     payload = _sanitize_capabilities_overrides_payload(raw)
     CAPABILITIES_OVERRIDES_CACHE = payload
     CAPABILITIES_OVERRIDES_CACHE_TS = now
-    CAPABILITIES_OVERRIDES_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    CAPABILITIES_OVERRIDES_CACHE_MTIME = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     return payload
 
 
@@ -13559,11 +12007,11 @@ def _capability_domain_from_command(command_name: str, aliases: list[str]) -> st
     }
     ai = {
         "aimodel", "aimodels", "aireset", "psych", "myvibe", "vibe", "vibecheck", "roast",
-        "serverlore", "aicrush", "analyze", "lie_detector", "futureme", "rizzcoach", "argument",
+        "serverlore", "crush", "analyze", "lie_detector", "futureme", "rizzcoach", "argument",
         "debate", "ai", "ask", "aisummary", "catchup", "catchupchannel", "serverinsights",
     }
     engagement = {"rank", "leaderboard", "streak", "daily", "quests", "event", "engagementhub", "autoloops", "questmode", "engagementtz", "engagementlimits"}
-    utility = {"help", "say", "cat", "cats", "food", "ping", "avatar", "userinfo", "serverinfo", "poll", "snipe", "remind", "setgenderroles", "genderroles", "cleargenderroles", "welcomeconcierge", "setintrochannel", "clearintrochannel"}
+    utility = {"help", "say", "cat", "cats", "food", "ping", "avatar", "userinfo", "serverinfo", "poll", "snipe", "remind", "exclude", "wipefun", "welcomeconcierge", "setintrochannel", "clearintrochannel"}
 
     if token_set.intersection(moderation):
         return "moderation"
@@ -13587,8 +12035,8 @@ def _capability_mod_only_from_command(command: commands.Command, command_name: s
         "pb", "pba", "clear", "bulkdelete", "kick", "ban", "unban", "mute", "unmute",
         "lock", "unlock", "slowmode", "warn", "warnings", "clearwarns", "setmodlog",
         "clearmodlog", "reloadbadwords", "automod", "aiguard", "aimodmode", "modqueue",
-        "case", "override", "modguard", "escalation", "setgenderroles", "genderroles",
-        "cleargenderroles", "welcomeconcierge", "setintrochannel", "clearintrochannel",
+        "case", "override", "modguard", "escalation", "crushgame",
+        "welcomeconcierge", "setintrochannel", "clearintrochannel",
         "engagementlimits", "engagementhub", "autoloops", "questmode", "engagementtz",
         "markethalt", "serverinsights", "say", "wipe", "wipestop", "selfwipe",
     }
@@ -13774,13 +12222,11 @@ def rebuild_capabilities_catalog(*, force_overrides_reload: bool = False) -> dic
                 "system_capabilities": system_caps,
             }
         )
-        try:
-            CAPABILITIES_CATALOG_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        except OSError as error:
-            print(f"[CAPABILITY CATALOG WRITE ERROR] {error}")
+        if not STORAGE.set(CAPABILITIES_CATALOG_KEY, payload):
+            print("[CAPABILITY CATALOG WRITE ERROR] could not persist the rebuilt catalog")
         CAPABILITIES_CATALOG_CACHE = payload
         CAPABILITIES_CATALOG_CACHE_TS = time.monotonic()
-        CAPABILITIES_CATALOG_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
+        CAPABILITIES_CATALOG_CACHE_MTIME = STORAGE.version(CAPABILITIES_CATALOG_KEY)
         return payload
     except Exception as error:
         print(f"[CAPABILITY CATALOG REBUILD ERROR] {error}")
@@ -13796,7 +12242,7 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     global CAPABILITIES_CATALOG_CACHE_MTIME
     ensure_data_files()
     now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
+    mtime = STORAGE.version(CAPABILITIES_CATALOG_KEY)
     mtime_unchanged = abs(mtime - CAPABILITIES_CATALOG_CACHE_MTIME) < 1e-6
     cache_fresh = (
         CAPABILITIES_CATALOG_CACHE is not None
@@ -13806,7 +12252,7 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and cache_fresh:
         return CAPABILITIES_CATALOG_CACHE
 
-    overrides_mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    overrides_mtime = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     should_rebuild = (
         force_refresh
         or CAPABILITIES_CATALOG_CACHE is None
@@ -13818,16 +12264,15 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
             force_overrides_reload=(abs(overrides_mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) > 1e-6)
         )
 
-    try:
-        payload = json.loads(CAPABILITIES_CATALOG_FILE.read_text(encoding="utf-8"))
-        sanitized = _sanitize_capabilities_catalog_payload(payload)
-        CAPABILITIES_CATALOG_CACHE = sanitized
-        CAPABILITIES_CATALOG_CACHE_TS = now
-        CAPABILITIES_CATALOG_CACHE_MTIME = mtime
-        return sanitized
-    except (json.JSONDecodeError, OSError) as error:
-        print(f"[CAPABILITY CATALOG LOAD ERROR] {error}")
+    payload = STORAGE.get(CAPABILITIES_CATALOG_KEY)
+    if payload is None:
+        print("[CAPABILITY CATALOG LOAD ERROR] stored catalog is missing or unreadable; rebuilding")
         return rebuild_capabilities_catalog(force_overrides_reload=True)
+    sanitized = _sanitize_capabilities_catalog_payload(payload)
+    CAPABILITIES_CATALOG_CACHE = sanitized
+    CAPABILITIES_CATALOG_CACHE_TS = now
+    CAPABILITIES_CATALOG_CACHE_MTIME = mtime
+    return sanitized
 
 
 def parse_capability_query(text: str, catalog: dict[str, Any]) -> dict[str, Any] | None:
@@ -14181,7 +12626,7 @@ BOT_GUIDE_KB: list[dict[str, object]] = [
         "title": "Fun Social Features",
         "keywords": (
             "roast",
-            "aicrush",
+            "crush",
             "analyze",
             "vibe",
             "vibecheck",
@@ -14192,9 +12637,10 @@ BOT_GUIDE_KB: list[dict[str, object]] = [
             "argument",
         ),
         "content": (
-            f"Popular commands: `{PREFIX}roast`, `{PREFIX}aicrush`, `{PREFIX}analyze`, `{PREFIX}vibe`, `{PREFIX}vibecheck`.\n"
+            f"Popular commands: `{PREFIX}roast`, `{PREFIX}crush`, `{PREFIX}analyze`, `{PREFIX}vibe`, `{PREFIX}vibecheck`.\n"
             f"Other AI fun: `{PREFIX}serverlore`, `{PREFIX}futureme`, `{PREFIX}rizzcoach`, `{PREFIX}debate`, `{PREFIX}argument`.\n"
-            "Most fun commands also work conversationally when you address Bell."
+            "Most fun commands also work conversationally when you address Bell.\n"
+            f"Opt out of fun features any time with `{PREFIX}exclude`; delete your stored fun data with `{PREFIX}wipefun`."
         ),
     },
     {
@@ -15809,6 +14255,8 @@ def should_try_fallback(status: int, raw_text: str, provider: str) -> bool:
 
 
 def friendly_ai_error(error: Exception | str) -> str:
+    if isinstance(error, groq_budget.GroqBudgetError):
+        return str(error)
     text = str(error).lower()
     if "circuit open" in text:
         return "AI is cooling down briefly after provider errors. Try again in under a minute."
@@ -15966,6 +14414,7 @@ async def request_groq_completion(
     fallback_models: list[str] | None = None,
     response_format: dict[str, Any] | None = None,
     include_fallback_notice: bool = True,
+    feature: str = "general",
     reasoning_effort: str | None = None,
 ) -> str:
     if not GROQ_API_KEY:
@@ -15989,9 +14438,15 @@ async def request_groq_completion(
             *[model for model in ordered_fallbacks if model not in models_to_try[:1]],
             *[model for model in models_to_try[1:] if model not in ordered_fallbacks],
         ]
-    last_error = "Groq request failed."
+    models_to_try = list(dict.fromkeys(models_to_try))
+    last_model = models_to_try[-1] if models_to_try else ""
+
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        for index, model_to_use in enumerate(models_to_try):
+
+        async def attempt(model_to_use: str) -> tuple[str, int | None]:
+            # Errors raised as ModelUnavailable/ModelRateLimited make the budget
+            # governor move on to the next model; anything else aborts.
+            is_last = model_to_use == last_model
             payload = {
                 "model": model_to_use,
                 "messages": messages,
@@ -16006,39 +14461,35 @@ async def request_groq_completion(
                 async with session.post(GROQ_API_URL, headers=headers, json=payload) as response:
                     raw_text = await response.text()
                     if response.status >= 400:
-                        last_error = (
+                        error_text = (
                             f"Groq API error `{response.status}` for `{model_to_use}`: "
                             f"{raw_text[:220]}"
                         )
-                        if index < len(models_to_try) - 1 and should_try_fallback(
-                            response.status, raw_text, "groq"
-                        ):
-                            continue
-                        raise RuntimeError(last_error)
+                        if response.status == 429:
+                            raise groq_budget.ModelRateLimited(
+                                error_text,
+                                retry_after=groq_budget.parse_retry_after(
+                                    response.headers.get("retry-after")
+                                ),
+                                daily=groq_budget.is_daily_limit_body(raw_text),
+                            )
+                        if not is_last and should_try_fallback(response.status, raw_text, "groq"):
+                            raise groq_budget.ModelUnavailable(error_text)
+                        raise RuntimeError(error_text)
                     try:
                         data = json.loads(raw_text)
                     except json.JSONDecodeError:
-                        last_error = f"Invalid JSON response from `{model_to_use}`."
-                        if index < len(models_to_try) - 1:
-                            continue
-                        raise RuntimeError(last_error)
+                        raise groq_budget.ModelUnavailable(
+                            f"Invalid JSON response from `{model_to_use}`."
+                        )
             except asyncio.TimeoutError:
-                last_error = f"Timeout from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Timeout from `{model_to_use}`.")
             except aiohttp.ClientError as exc:
-                last_error = f"Network error from `{model_to_use}`: {exc}"
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Network error from `{model_to_use}`: {exc}")
 
             choices = data.get("choices", [])
             if not choices:
-                last_error = f"No choices returned from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"No choices returned from `{model_to_use}`.")
 
             message = choices[0].get("message", {})
             content = message.get("content", "")
@@ -16053,19 +14504,27 @@ async def request_groq_completion(
                 content = str(content)
 
             if not content:
-                last_error = f"Empty text response from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Empty text response from `{model_to_use}`.")
 
-            if include_fallback_notice and model_to_use != models_to_try[0]:
-                return f"[Fallback model: `{model_to_use}`]\n\n{content.strip()}"
-            return content.strip()
+            usage = data.get("usage") if isinstance(data, dict) else None
+            total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            return content.strip(), total_tokens if isinstance(total_tokens, int) else None
 
-    raise RuntimeError(last_error)
+        model_used, content = await GROQ_BUDGET.run(
+            models_to_try,
+            attempt,
+            feature=feature,
+            estimated_tokens=groq_budget.estimate_tokens(messages, max_tokens),
+        )
+
+    if include_fallback_notice and models_to_try and model_used != models_to_try[0]:
+        return f"[Fallback model: `{model_used}`]\n\n{content}"
+    return content
 
 
 def should_retry_ai_error(error: Exception | str) -> bool:
+    if isinstance(error, groq_budget.GroqBudgetError):
+        return False
     text = str(error).lower()
     markers = (
         "429",
@@ -16115,6 +14574,7 @@ async def request_ai_completion(
                         fallback_models=fallback_models,
                         response_format=response_format,
                         include_fallback_notice=include_fallback_notice,
+                        feature=normalized_key,
                     )
                 else:
                     output = await request_openrouter_completion(
@@ -16991,6 +15451,7 @@ async def apply_automod_action(
             action=action,
             moderator=bot.user,
         )
+    await agentic_on_automod_violation(message, action, reason)
 
 
 async def _send_automation_message(
@@ -17174,11 +15635,6 @@ async def engagement_state_flush_loop() -> None:
     await flush_engagement_state()
 
 
-@tasks.loop(seconds=float(AICRUSH_STATE_FLUSH_SECONDS))
-async def aicrush_state_flush_loop() -> None:
-    await flush_aicrush_state()
-
-
 @tasks.loop(seconds=float(ALTFINDER_STATE_FLUSH_SECONDS))
 async def altfinder_state_flush_loop() -> None:
     await flush_altfinder_state()
@@ -17228,6 +15684,14 @@ async def business_tick_loop() -> None:
         await run_business_hourly_tick()
     except Exception as error:
         print(f"[BUSINESS TICK ERROR] {error}")
+
+
+@tasks.loop(minutes=10.0)
+async def birthday_loop() -> None:
+    try:
+        await run_birthday_tick()
+    except Exception as error:
+        print(f"[BIRTHDAY ERROR] {error}")
 
 
 @tasks.loop(minutes=3.0)
@@ -17289,6 +15753,14 @@ async def _before_threadrevive_proactive_loop() -> None:
 
 
 @bot.event
+async def setup_hook() -> None:
+    # Runs once per process before the gateway connects and before on_ready syncs
+    # slash commands, so persistent views/commands are registered exactly once.
+    if confessions is not None:
+        confessions.register(bot)
+
+
+@bot.event
 async def on_ready() -> None:
     global FFMPEG_EXECUTABLE, APP_COMMANDS_SYNCED
     count = reload_bad_words()
@@ -17323,13 +15795,13 @@ async def on_ready() -> None:
         except Exception as error:
             print(f"[SLASH SYNC ERROR] {error}")
         APP_COMMANDS_SYNCED = True
+    if confessions is not None:
+        confessions.start_maintenance(bot)
     if ENGAGEMENT_ENABLED:
         if not engagement_state_flush_loop.is_running():
             engagement_state_flush_loop.start()
         if not engagement_tick_loop.is_running():
             engagement_tick_loop.start()
-    if not aicrush_state_flush_loop.is_running():
-        aicrush_state_flush_loop.start()
     if not altfinder_state_flush_loop.is_running():
         altfinder_state_flush_loop.start()
     if not socialintel_state_flush_loop.is_running():
@@ -17340,6 +15812,8 @@ async def on_ready() -> None:
         ai_mod_tick_loop.start()
     if not capabilities_catalog_refresh_loop.is_running():
         capabilities_catalog_refresh_loop.start()
+    if not agentic_tick_loop.is_running():
+        agentic_tick_loop.start()
     if DISCORD_ENABLE_PRESENCE_INTENT:
         for guild in bot.guilds:
             try:
@@ -17353,6 +15827,8 @@ async def on_ready() -> None:
                     _altfinder_sync_presence_snapshot(row, member, increment_history=False)
             except Exception as error:
                 print(f"[ALTFINDER PRESENCE BOOTSTRAP ERROR] guild={guild.id} error={error}")
+    if not birthday_loop.is_running():
+        birthday_loop.start()
     if THREADREVIVE_PROACTIVE_ENABLED and not threadrevive_proactive_loop.is_running():
         threadrevive_proactive_loop.start()
     if BUSINESS_ENABLED:
@@ -17408,9 +15884,51 @@ async def on_presence_update(before: discord.Member, after: discord.Member) -> N
         print(f"[SOCIALINTEL PRESENCE ERROR] guild={after.guild.id} user={after.id} error={error}")
 
 
+def _confession_prefixes() -> list[str]:
+    prefix = bot.command_prefix
+    if isinstance(prefix, str):
+        return [prefix]
+    if isinstance(prefix, (list, tuple, set, frozenset)):
+        return [p for p in prefix if isinstance(p, str) and p]
+    return [PREFIX]
+
+
+def is_prefix_confession_attempt(message: discord.Message) -> bool:
+    """True for `&confess ...`-style messages (configured prefix/aliases, any case/spacing)."""
+    command = bot.get_command("confess")
+    if confessions is None:
+        names = (command.name, *command.aliases) if command else ("confess", "confession")
+        text = (message.content or "").lstrip().lower()
+        for prefix in _confession_prefixes():
+            if text.startswith(prefix.lower()):
+                first = text[len(prefix):].lstrip().split(maxsplit=1)
+                return bool(first) and first[0] in names
+        return False
+    names = (command.name, *command.aliases) if command else confessions.PREFIX_COMMAND_NAMES
+    return confessions.looks_like_prefix_confession(message.content, _confession_prefixes(), names)
+
+
+async def send_prefix_confession_warning(channel: Any) -> None:
+    try:
+        warning = (
+            confessions.PREFIX_WARNING
+            if confessions is not None
+            else "Confessions are never taken as public messages. Delete that message if it was private."
+        )
+        await channel.send(warning, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+
+
 @bot.event
 async def on_message(message: discord.Message) -> None:
     if message.author.bot:
+        return
+
+    # Public confession attempts skip every indexer/AI/engagement handler below and
+    # never dispatch as commands; the text is not stored or forwarded anywhere.
+    if is_prefix_confession_attempt(message):
+        await send_prefix_confession_warning(message.channel)
         return
 
     if message.guild is None:
@@ -17533,11 +16051,6 @@ async def on_message(message: discord.Message) -> None:
         print(f"[AI GUARD PIPELINE ERROR] {error}")
 
     try:
-        index_aicrush_message(message, backfill=False)
-    except Exception as error:
-        print(f"[AICRUSH INDEX ERROR] {error}")
-
-    try:
         index_altfinder_message(message, backfill=False)
     except Exception as error:
         print(f"[ALTFINDER INDEX ERROR] {error}")
@@ -17551,6 +16064,11 @@ async def on_message(message: discord.Message) -> None:
             return
     except Exception as error:
         print(f"[CONVERSATIONAL COMMAND ERROR] {error}")
+
+    try:
+        await maybe_presence_reply(message)
+    except Exception as error:
+        print(f"[PRESENCE ERROR] {type(error).__name__}: {error}")
 
     try:
         await process_event_message(message)
@@ -17568,6 +16086,8 @@ async def on_message(message: discord.Message) -> None:
 async def on_message_delete(message: discord.Message) -> None:
     if message.guild is None or message.author.bot:
         return
+    if is_prefix_confession_attempt(message):
+        return  # never snipe-able
 
     content = message.content.strip() if message.content else ""
     if not content and message.attachments:
@@ -17719,8 +16239,7 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}clearwarns <@member>`\n"
         f"`{PREFIX}setmodlog [#channel]` - Set mod-log channel (defaults to current channel).\n"
         f"`{PREFIX}clearmodlog` - Disable mod-log for this server.\n"
-        f"`{PREFIX}setgenderroles <@male_role> <@female_role>` - Set role mapping for `aicrush`.\n"
-        f"`{PREFIX}genderroles` / `{PREFIX}cleargenderroles`\n"
+        f"`{PREFIX}crushgame <on|off|status> [#channel]` - Enable the Crush-o-Meter game (posts a one-time notice).\n"
         f"`{PREFIX}welcomeconcierge <on|off|status>` - Control AI welcome onboarding DMs.\n"
         f"`{PREFIX}setintrochannel [#channel]` / `{PREFIX}clearintrochannel`\n"
         f"`{PREFIX}automod <on|off|toggle|status>` - Enable or disable AutoMod in this server.\n"
@@ -17739,6 +16258,10 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}engagementtz <IANA timezone>` - Example: `Asia/Kolkata`.\n"
         f"`{PREFIX}reloadbadwords` - Reload `data/bad_words.txt`.\n"
         f"`{PREFIX}say <message>` - Moderator echo command (deletes your command message).\n"
+        "\n"
+        "**Confessions** (slash commands only)\n"
+        "`/confess` - Private form for a moderator-reviewed anonymous confession.\n"
+        "`/confessions setup|status|disable|panel|requeue|resolve|help` - Manager controls.\n"
         "\n"
         "**Utility/Fun Commands**\n"
         f"`{PREFIX}ping`\n"
@@ -17784,7 +16307,8 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}serverinsights [hours]` - Mod-only engagement insights across channels.\n"
         f"`{PREFIX}psych [start|stop|reset|status] [message]` - Listen-first psych mode (replies after pause, asks before advice).\n"
         f"`{PREFIX}roast <@user> [soft|friendly|brutal]` - Personal roast from server-wide chat patterns.\n"
-        f"`{PREFIX}serverlore`, `{PREFIX}aicrush <@user>`, `{PREFIX}analyze <@user>`\n"
+        f"`{PREFIX}serverlore`, `{PREFIX}crush @user` (playful AI guess from chat history, admin-enabled; `{PREFIX}nocrush` opts out), `{PREFIX}crushmeter [@user] [answer]` (joke game about you), `{PREFIX}analyze <@user>`\n"
+        f"`{PREFIX}exclude` / `{PREFIX}include` - Opt out of (or back into) fun features. `{PREFIX}wipefun` - Delete your stored fun data.\n"
         f"`{PREFIX}lie_detector <@user> <message>`, `{PREFIX}futureme`\n"
         f"`{PREFIX}rizzcoach [smooth|funny|mysterious] <message>`\n"
         f"`{PREFIX}argument <topic>` - starts persistent argument mode (`bell stop argument` to end).\n"
@@ -17835,44 +16359,6 @@ async def clear_modlog_channel(ctx: commands.Context) -> None:
         del config[guild_key]["mod_log_channel_id"]
         save_mod_config(config)
     await ctx.send("Mod-log channel disabled for this server.")
-
-
-@bot.command(name="setgenderroles")
-@commands.has_permissions(manage_guild=True)
-async def set_gender_roles(
-    ctx: commands.Context, male_role: discord.Role, female_role: discord.Role
-) -> None:
-    if male_role.id == female_role.id:
-        await ctx.send("Male and female roles must be different.")
-        return
-    set_guild_gender_role_ids(ctx.guild.id, [male_role.id], [female_role.id])
-    await ctx.send(
-        f"Gender roles configured for this server.\n"
-        f"Male role: {male_role.mention}\n"
-        f"Female role: {female_role.mention}"
-    )
-
-
-@bot.command(name="genderroles")
-@commands.has_permissions(manage_guild=True)
-async def gender_roles_status(ctx: commands.Context) -> None:
-    male_ids, female_ids = get_guild_gender_role_ids(ctx.guild.id)
-    male_roles = [ctx.guild.get_role(role_id) for role_id in sorted(male_ids)]
-    female_roles = [ctx.guild.get_role(role_id) for role_id in sorted(female_ids)]
-    male_text = ", ".join(role.mention for role in male_roles if role) or "(not set)"
-    female_text = ", ".join(role.mention for role in female_roles if role) or "(not set)"
-    await ctx.send(
-        f"Configured gender role mapping:\n"
-        f"Male: {male_text}\n"
-        f"Female: {female_text}"
-    )
-
-
-@bot.command(name="cleargenderroles")
-@commands.has_permissions(manage_guild=True)
-async def clear_gender_roles(ctx: commands.Context) -> None:
-    clear_guild_gender_role_ids(ctx.guild.id)
-    await ctx.send("Cleared server-specific gender role mapping.")
 
 
 @bot.command(name="welcomeconcierge")
@@ -18096,7 +16582,7 @@ async def roastlevel_command(ctx: commands.Context, level: str | None = None) ->
     await ctx.send(f"Roast level set to `{normalized}`.")
 
 
-@bot.hybrid_command(name="aimodmode")
+@bot.command(name="aimodmode")
 @commands.guild_only()
 async def aimodmode_command(ctx: commands.Context, mode: str) -> None:
     if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
@@ -19562,7 +18048,7 @@ async def business_credit_command(ctx: commands.Context) -> None:
     )
 
 
-@bot.hybrid_command(name="markethalt")
+@bot.command(name="markethalt")
 @commands.cooldown(2, 6, commands.BucketType.user)
 @commands.guild_only()
 async def business_markethalt_command(ctx: commands.Context) -> None:
@@ -19591,7 +18077,7 @@ async def business_markethalt_command(ctx: commands.Context) -> None:
     await ctx.send("\n".join(lines))
 
 
-@bot.hybrid_command(name="economystatus")
+@bot.command(name="economystatus")
 @commands.cooldown(2, 8, commands.BucketType.user)
 @commands.guild_only()
 async def business_economystatus_command(ctx: commands.Context) -> None:
@@ -19617,7 +18103,7 @@ async def business_economystatus_command(ctx: commands.Context) -> None:
     )
 
 
-@bot.hybrid_command(name="bizhelp")
+@bot.command(name="bizhelp")
 @commands.cooldown(2, 5, commands.BucketType.user)
 @commands.guild_only()
 async def business_help_command(ctx: commands.Context, *, query: str | None = None) -> None:
@@ -20480,7 +18966,7 @@ async def business_profile_command(ctx: commands.Context, member: discord.Member
     )
 
 
-@bot.hybrid_command(name="marketnews")
+@bot.command(name="marketnews")
 @commands.cooldown(3, 8, commands.BucketType.user)
 @commands.guild_only()
 async def business_market_news_command(ctx: commands.Context) -> None:
@@ -21013,6 +19499,8 @@ async def psych_command(ctx: commands.Context, *, input_text: str | None = None)
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def my_vibe_command(ctx: commands.Context, count: int = VIBE_DEFAULT_MESSAGE_COUNT) -> None:
+    if await refuse_fun_excluded(ctx, ctx.author):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if not is_ai_configured():
@@ -21058,6 +19546,8 @@ async def my_vibe_command(ctx: commands.Context, count: int = VIBE_DEFAULT_MESSA
 async def vibe_command(
     ctx: commands.Context, member: discord.Member, count: int = VIBE_DEFAULT_MESSAGE_COUNT
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot:
@@ -21105,6 +19595,8 @@ async def vibe_command(
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def vibecheck_command(ctx: commands.Context, member: discord.Member) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot:
@@ -21142,6 +19634,8 @@ async def roast_command(
     member: discord.Member,
     style: Literal["soft", "friendly", "brutal"] = "friendly",
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if member.bot:
         await ctx.send("I do not roast bot accounts.")
         return
@@ -21655,195 +20149,6 @@ async def arcreport_command(
     await send_chunked(ctx, result)
 
 
-@bot.hybrid_command(name="aicrush")
-@commands.cooldown(2, 60, commands.BucketType.user)
-@commands.guild_only()
-async def aicrush_command(ctx: commands.Context, member: discord.Member) -> None:
-    if member.bot:
-        await ctx.send("This command is for server members only.")
-        return
-    if not await enforce_fun_rate_limit_ctx(ctx):
-        return
-
-    cache_key = (ctx.guild.id, member.id)
-    now = time.monotonic()
-    guild_aicrush_state = get_guild_aicrush_state(ctx.guild.id)
-    channels_state = guild_aicrush_state.get("channels", {})
-    fully_scanned = 0
-    channels_total = len(channels_state) if isinstance(channels_state, dict) else 0
-    if isinstance(channels_state, dict):
-        fully_scanned = sum(
-            1
-            for row in channels_state.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_aicrush_state.get("meta", {})
-    last_backfill_ts = float(meta.get("last_backfill_ts", 0.0) or 0.0) if isinstance(meta, dict) else 0.0
-    cache_allowed = (
-        channels_total > 0
-        and fully_scanned >= channels_total
-        and last_backfill_ts > 0
-        and (time.time() - last_backfill_ts) <= AICRUSH_STATE_STALE_SECONDS
-    )
-    cached = AICRUSH_RESULT_CACHE.get(cache_key)
-    if cache_allowed and cached and now - cached[0] < AICRUSH_CACHE_SECONDS:
-        await send_chunked(ctx, cached[1] + "\n\n_(Cached result to avoid rate limits)_")
-        return
-
-    scan_lock = AICRUSH_LOCKS[cache_key]
-    if scan_lock.locked():
-        await ctx.send("`aicrush` scan already running for that user. Please wait a few seconds.")
-        return
-
-    async with ctx.typing():
-        async with scan_lock:
-            backfill_summary = await run_aicrush_backfill(
-                ctx.guild,
-                message_budget=AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES,
-                time_budget_seconds=AICRUSH_COMMAND_MAX_BACKFILL_SECONDS,
-            )
-            context = await collect_aicrush_interactions(ctx.guild, member.id)
-            crush_pool, target_gender = await build_aicrush_directional_candidate_pool(
-                ctx.guild,
-                member,
-                context,
-                direction="crush",
-                limit=10,
-            )
-            admirer_pool, _ = await build_aicrush_directional_candidate_pool(
-                ctx.guild,
-                member,
-                context,
-                direction="admirer",
-                limit=10,
-            )
-
-            if not crush_pool and not admirer_pool:
-                coverage = context.scan_coverage
-                result = (
-                    f"[AI CRUSH] for {member.display_name}\n"
-                    "Not enough evidence yet after deep scan.\n"
-                    f"Coverage: channels `{coverage.get('channels_fully_scanned', 0)}/{coverage.get('channels_total', 0)}` | "
-                    f"indexed msgs `{coverage.get('messages_indexed', 0)}` | "
-                    f"target msgs `{context.target_message_count}` | "
-                    f"freshly scanned `{backfill_summary.get('scanned_messages', 0)}` in `{backfill_summary.get('passes', 0)}` passes.\n"
-                    "No replies, mentions, or plain-name references were concentrated enough around one member yet.\n\n"
-                    "[For fun only]"
-                )
-                AICRUSH_RESULT_CACHE[cache_key] = (time.monotonic(), result)
-                await send_chunked(ctx, result)
-                return
-
-            crush_pick_id, crush_reason, crush_ai_conf = await rerank_aicrush_candidates_with_ai(
-                member,
-                target_gender=target_gender,
-                context=context,
-                candidates=crush_pool,
-                direction="crush",
-            )
-            admirer_pick_id, admirer_reason, admirer_ai_conf = await rerank_aicrush_candidates_with_ai(
-                member,
-                target_gender=target_gender,
-                context=context,
-                candidates=admirer_pool,
-                direction="admirer",
-            )
-
-            crush_row = _aicrush_pick_row(crush_pool, crush_pick_id)
-            admirer_row = _aicrush_pick_row(admirer_pool, admirer_pick_id)
-            crush_confidence, crush_band = _aicrush_confidence_from_pool(crush_pool)
-            admirer_confidence, admirer_band = _aicrush_confidence_from_pool(admirer_pool)
-            crush_confidence = max(crush_confidence, crush_ai_conf)
-            admirer_confidence = max(admirer_confidence, admirer_ai_conf)
-
-            crush_member = crush_row.get("member") if isinstance(crush_row, dict) else None
-            admirer_member = admirer_row.get("member") if isinstance(admirer_row, dict) else None
-
-            if isinstance(crush_member, discord.Member):
-                history_key = (ctx.guild.id, member.id)
-                previous = AICRUSH_LAST_MATCHES.get(history_key)
-                cooldown_seconds = AICRUSH_MATCH_COOLDOWN_HOURS * 3600
-                if (
-                    previous is not None
-                    and time.monotonic() - previous[1] < cooldown_seconds
-                    and previous[0] == crush_member.id
-                    and len(crush_pool) > 1
-                ):
-                    alt = crush_pool[1]
-                    alt_member = alt.get("member")
-                    if (
-                        isinstance(alt_member, discord.Member)
-                        and float(alt.get("heuristic_score", 0.0))
-                        >= float(crush_row.get("heuristic_score", 0.0)) * 0.72
-                    ):
-                        crush_row = alt
-                        crush_member = alt_member
-                AICRUSH_LAST_MATCHES[history_key] = (crush_member.id, time.monotonic())
-
-            explanation = await build_aicrush_pair_explanation(
-                member,
-                crush_row=crush_row,
-                admirer_row=admirer_row,
-                context=context,
-                crush_confidence=crush_confidence,
-                admirer_confidence=admirer_confidence,
-            )
-
-    mutual_signal = (
-        isinstance(crush_member, discord.Member)
-        and isinstance(admirer_member, discord.Member)
-        and crush_member.id == admirer_member.id
-    )
-    crush_line = (
-        f"{crush_member.mention} | confidence `{int(crush_confidence * 100)}%` ({crush_band})"
-        if isinstance(crush_member, discord.Member)
-        else f"No clear crush target yet | confidence `{int(crush_confidence * 100)}%` ({crush_band})"
-    )
-    admirer_line = (
-        f"{admirer_member.mention} | confidence `{int(admirer_confidence * 100)}%` ({admirer_band})"
-        if isinstance(admirer_member, discord.Member)
-        else f"No clear admirer yet | confidence `{int(admirer_confidence * 100)}%` ({admirer_band})"
-    )
-    low_data_note = ""
-    low_data_reasons: list[str] = []
-    if context.target_message_count <= 4:
-        low_data_reasons.append("very few target-authored messages")
-    if (
-        context.scan_coverage.get("channels_total", 0) > 0
-        and context.scan_coverage.get("channels_fully_scanned", 0)
-        < context.scan_coverage.get("channels_total", 0)
-    ):
-        low_data_reasons.append("historical backfill still in progress")
-    if low_data_reasons:
-        low_data_note = "\nEvidence note: " + "; ".join(low_data_reasons) + "."
-
-    coverage = context.scan_coverage
-    rationale_lines = []
-    if crush_reason:
-        rationale_lines.append(f"Crush rationale: {crush_reason}")
-    if admirer_reason:
-        rationale_lines.append(f"Admirer rationale: {admirer_reason}")
-    rationale_text = "\n".join(rationale_lines)
-    if rationale_text:
-        rationale_text = f"\n{rationale_text}"
-
-    result = (
-        f"[AI CRUSH] for {member.display_name}\n"
-        f"Likely crush of {member.display_name}: {crush_line}\n"
-        f"Likely admirer of {member.display_name}: {admirer_line}\n"
-        f"Mutual signal: `{'yes' if mutual_signal else 'no'}`\n"
-        f"Why:\n{explanation}{rationale_text}\n"
-        f"Coverage: channels `{coverage.get('channels_fully_scanned', 0)}/{coverage.get('channels_total', 0)}` | "
-        f"indexed msgs `{coverage.get('messages_indexed', 0)}` | "
-        f"target msgs `{context.target_message_count}` | "
-        f"freshly scanned `{backfill_summary.get('scanned_messages', 0)}` in `{backfill_summary.get('passes', 0)}` passes{low_data_note}\n"
-        "Engagement prompt: Reply with the ship-name or call out the plot twist.\n\n"
-        "[For fun only]"
-    )
-    AICRUSH_RESULT_CACHE[cache_key] = (time.monotonic(), result)
-    await send_chunked(ctx, result)
-
-
 @bot.hybrid_command(name="altfinder")
 @commands.cooldown(2, 90, commands.BucketType.user)
 @commands.guild_only()
@@ -22034,7 +20339,7 @@ async def suspectshow_command(ctx: commands.Context, target: discord.Member) -> 
     await ctx.send(f"Suspects for {target.mention}: {', '.join(labels)}")
 
 
-@bot.hybrid_command(name="suspectclear")
+@bot.command(name="suspectclear")
 @commands.cooldown(2, 10, commands.BucketType.user)
 @commands.guild_only()
 async def suspectclear_command(ctx: commands.Context, target: discord.Member) -> None:
@@ -22049,6 +20354,8 @@ async def suspectclear_command(ctx: commands.Context, target: discord.Member) ->
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def analyze_command(ctx: commands.Context, member: discord.Member) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if member.bot:
         await ctx.send("Bot accounts are not supported for analysis.")
         return
@@ -22169,6 +20476,8 @@ async def analyze_command(ctx: commands.Context, member: discord.Member) -> None
 async def lie_detector_command(
     ctx: commands.Context, member: discord.Member, *, statement: str
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if not is_ai_configured():
@@ -22335,6 +20644,8 @@ async def argument_command(ctx: commands.Context, *, topic: str) -> None:
 @commands.cooldown(2, 75, commands.BucketType.user)
 @commands.guild_only()
 async def debate_command(ctx: commands.Context, member: discord.Member, *, topic: str) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot or member.id == ctx.author.id:
@@ -23119,7 +21430,7 @@ async def wipeme_command(ctx: commands.Context, amount: str = "all", *, filters:
     await run_message_wipe(ctx, ctx.author, amount, filters, self_service=True)
 
 
-@bot.hybrid_command(name="wipestop")
+@bot.command(name="wipestop")
 @commands.guild_only()
 async def wipestop_command(ctx: commands.Context) -> None:
     job = WIPE_JOBS.get(ctx.guild.id)
@@ -23136,10 +21447,9 @@ async def wipestop_command(ctx: commands.Context) -> None:
     await ctx.send("⏹️ Stopping the wipe after the current step.")
 
 
-@bot.hybrid_command(name="selfwipe")
+@bot.command(name="selfwipe")
 @commands.guild_only()
 @commands.has_permissions(manage_guild=True)
-@discord.app_commands.describe(mode="on, off, or status")
 async def selfwipe_command(ctx: commands.Context, mode: str = "status") -> None:
     mode = mode.strip().lower()
     if mode in {"on", "enable", "true"}:
@@ -23153,7 +21463,7 @@ async def selfwipe_command(ctx: commands.Context, mode: str = "status") -> None:
         await ctx.send(f"Self-service wipe is **{state}**. Use `{PREFIX}selfwipe on` or `off`.")
 
 
-@bot.hybrid_command(name="wipehelp")
+@bot.command(name="wipehelp")
 async def wipehelp_command(ctx: commands.Context) -> None:
     await ctx.send(WIPE_HELP_TEXT)
 
@@ -23253,12 +21563,18 @@ async def unmute_member(
     )
 
 
+async def set_channel_send_locked(
+    channel: discord.abc.GuildChannel, guild: discord.Guild, locked: bool, reason: str
+) -> None:
+    overwrite = channel.overwrites_for(guild.default_role)
+    overwrite.send_messages = False if locked else None
+    await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
+
+
 @bot.command(name="lock")
 @commands.has_permissions(manage_channels=True)
 async def lock_channel(ctx: commands.Context, *, reason: str = "No reason provided.") -> None:
-    overwrite = ctx.channel.overwrites_for(ctx.guild.default_role)
-    overwrite.send_messages = False
-    await ctx.channel.set_permissions(ctx.guild.default_role, overwrite=overwrite, reason=reason)
+    await set_channel_send_locked(ctx.channel, ctx.guild, True, reason)
     await ctx.send(f"Locked {ctx.channel.mention}. Reason: {reason}")
     await send_mod_log(
         ctx.guild,
@@ -23272,9 +21588,7 @@ async def lock_channel(ctx: commands.Context, *, reason: str = "No reason provid
 @bot.command(name="unlock")
 @commands.has_permissions(manage_channels=True)
 async def unlock_channel(ctx: commands.Context, *, reason: str = "No reason provided.") -> None:
-    overwrite = ctx.channel.overwrites_for(ctx.guild.default_role)
-    overwrite.send_messages = None
-    await ctx.channel.set_permissions(ctx.guild.default_role, overwrite=overwrite, reason=reason)
+    await set_channel_send_locked(ctx.channel, ctx.guild, False, reason)
     await ctx.send(f"Unlocked {ctx.channel.mention}. Reason: {reason}")
     await send_mod_log(
         ctx.guild,
@@ -23302,26 +21616,30 @@ async def slowmode_channel(ctx: commands.Context, seconds: int) -> None:
     )
 
 
-@bot.command(name="warn")
-@commands.has_permissions(manage_messages=True)
-async def warn_member(
-    ctx: commands.Context, member: discord.Member, *, reason: str
-) -> None:
+def add_member_warning(guild_id: int, member_id: int, reason: str, moderator_id: int) -> int:
+    """Record a warning and return the member's new total."""
     warnings = load_warnings()
-    guild_key = str(ctx.guild.id)
-    user_key = str(member.id)
+    guild_key = str(guild_id)
+    user_key = str(member_id)
 
     warnings.setdefault(guild_key, {}).setdefault(user_key, [])
     warnings[guild_key][user_key].append(
         {
             "reason": reason,
-            "moderator_id": ctx.author.id,
+            "moderator_id": moderator_id,
             "timestamp": discord.utils.utcnow().isoformat(),
         }
     )
     save_warnings(warnings)
+    return len(warnings[guild_key][user_key])
 
-    total = len(warnings[guild_key][user_key])
+
+@bot.command(name="warn")
+@commands.has_permissions(manage_messages=True)
+async def warn_member(
+    ctx: commands.Context, member: discord.Member, *, reason: str
+) -> None:
+    total = add_member_warning(ctx.guild.id, member.id, reason, ctx.author.id)
     await ctx.send(f"Warned {member.mention}. Total warnings: `{total}`.")
     await send_mod_log(
         ctx.guild,
@@ -23379,6 +21697,845 @@ async def clear_warnings(ctx: commands.Context, member: discord.Member) -> None:
     await ctx.send(f"{member.mention} has no warnings.")
 
 
+# ---------------------------------------------------------------------------
+# Agent (&agent): tool registry over existing bot functions + plan-act-check loop
+# ---------------------------------------------------------------------------
+
+AGENT_LIMITS = agent_core.load_agent_limits(os.environ)
+AGENT_MAX_TOKENS = env_int("AGENT_MAX_TOKENS", 500, 150)
+AGENT_WITHHELD_MESSAGE = "The agent's reply was withheld by this server's safety filter."
+AGENT_BLOCKED_CATEGORIES = {"scam_phishing", "harassment_toxic"}
+AGENT_FOLLOWUP_TASKS: set[asyncio.Task] = set()
+AGENT_NO_MENTIONS = discord.AllowedMentions.none()
+
+
+def screen_agent_text(text: str) -> tuple[str, str | None]:
+    """Run agent output through the bot's existing screening (bad words + AI-guard heuristics).
+
+    Returns ``(text_safe_to_post, problem_or_None)``.
+    """
+    content = str(text or "")
+    if matches_bad_word(content):
+        return AGENT_WITHHELD_MESSAGE, "Text contains a blocked word."
+    normalized, _ = _ai_mod_normalize_hinglish(content)
+    verdict = _ai_mod_heuristic_payload(content, normalized, corroborators={})
+    if verdict.get("category") in AGENT_BLOCKED_CATEGORIES:
+        return AGENT_WITHHELD_MESSAGE, f"Text was flagged as `{verdict.get('category')}`."
+    safe = content.replace("@everyone", "@​everyone").replace("@here", "@​here")
+    return safe, None
+
+
+def _agent_screen_text_args(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str | None:
+    for name, value in args.items():
+        if not isinstance(value, str):
+            continue
+        if "@everyone" in value or "@here" in value:
+            return f"`{name}` must not contain @everyone/@here."
+        _, problem = screen_agent_text(value)
+        if problem:
+            return f"`{name}` was rejected by the safety filter: {problem}"
+    return None
+
+
+async def _agent_member_info(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    roles = [role.name for role in reversed(member.roles) if role != ctx.guild.default_role]
+    return {
+        "id": member.id,
+        "name": str(member),
+        "display_name": member.display_name,
+        "bot": member.bot,
+        "joined_at": member.joined_at.isoformat() if member.joined_at else None,
+        "account_created_at": member.created_at.isoformat(),
+        "top_role": member.top_role.name,
+        "roles": roles[:10],
+        "timed_out": has_active_timeout(member),
+        "is_moderator": is_moderator(member),
+    }
+
+
+async def _agent_channel_info(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    channel = args["channel"]
+    overwrite = (
+        channel.overwrites_for(ctx.guild.default_role) if hasattr(channel, "overwrites_for") else None
+    )
+    return {
+        "id": channel.id,
+        "name": channel.name,
+        "type": str(channel.type),
+        "category": channel.category.name if getattr(channel, "category", None) else None,
+        "topic": getattr(channel, "topic", None),
+        "slowmode_seconds": getattr(channel, "slowmode_delay", 0),
+        "locked_for_everyone": bool(overwrite is not None and overwrite.send_messages is False),
+        "nsfw": bool(getattr(channel, "nsfw", False)),
+    }
+
+
+async def _agent_warn_count(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    entries = load_warnings().get(str(ctx.guild.id), {}).get(str(member.id), [])
+    return {
+        "member_id": member.id,
+        "total": len(entries),
+        "recent": [
+            {"reason": str(e.get("reason", ""))[:200], "timestamp": e.get("timestamp")}
+            for e in entries[-3:]
+            if isinstance(e, dict)
+        ],
+    }
+
+
+async def _agent_modlog_tail(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    channel_id = get_guild_mod_log_channel_id(ctx.guild.id)
+    log_channel = ctx.guild.get_channel(channel_id) if channel_id else None
+    if not isinstance(log_channel, discord.TextChannel):
+        return {"entries": [], "note": "No mod-log channel is configured."}
+    entries: list[dict[str, Any]] = []
+    async for message in log_channel.history(limit=int(args["limit"])):
+        for embed in message.embeds:
+            fields = {field.name: str(field.value)[:200] for field in embed.fields}
+            entries.append({"time": message.created_at.isoformat(), **fields})
+    return {"entries": entries}
+
+
+async def _agent_xp_lookup(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    snapshot = get_rank_snapshot(ctx.guild.id, member.id)
+    position, total = get_user_rank_position(ctx.guild, member.id, "alltime")
+    return {"member_id": member.id, **snapshot, "alltime_rank": position, "ranked_members": total}
+
+
+async def _agent_economy_lookup(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    users = get_business_state().get("users", {})
+    row = users.get(str(member.id)) if isinstance(users, dict) else None
+    if not isinstance(row, dict):
+        return {"member_id": member.id, "has_profile": False}
+    return {
+        "member_id": member.id,
+        "has_profile": True,
+        "cash": round(float(row.get("cash", 0.0)), 2),
+        "networth": round(_business_networth(member.id), 2),
+        "credit_score": row.get("credit_score"),
+        "businesses": len(row.get("business_ids", []) or []),
+        "frozen": bool(row.get("frozen", False)),
+    }
+
+
+async def _agent_search_messages(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Search the bot's in-memory message windows; never reads channels the requester cannot."""
+    query = str(args["query"]).lower()
+    limit = int(args["limit"])
+    readable: dict[int, bool] = {}
+    seen: set[int] = set()
+    hits: list[WindowMessage] = []
+    for _, window in list(MESSAGE_WINDOW_CACHE.values()):
+        for entry in window:
+            if entry.message_id in seen or query not in entry.content.lower():
+                continue
+            if entry.channel_id not in readable:
+                channel = ctx.guild.get_channel(entry.channel_id)
+                readable[entry.channel_id] = bool(
+                    channel is not None and channel.permissions_for(ctx.author).read_messages
+                )
+            if not readable[entry.channel_id]:
+                continue
+            seen.add(entry.message_id)
+            hits.append(entry)
+    hits.sort(key=lambda entry: entry.created_at_ts, reverse=True)
+    return {
+        "matches": [
+            {
+                "channel_id": entry.channel_id,
+                "author": entry.author_display_name,
+                "author_id": entry.author_id,
+                "content": entry.content[:300],
+                "time": datetime.fromtimestamp(entry.created_at_ts, timezone.utc).isoformat(),
+            }
+            for entry in hits[:limit]
+        ],
+        "note": None if hits else "No matches in the bot's recent message buffers.",
+    }
+
+
+async def _agent_do_warn(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    member: discord.Member = args["member"]
+    total = add_member_warning(ctx.guild.id, member.id, args["reason"], ctx.actor.id)
+    return f"Warned {member.mention}. Total warnings: {total}."
+
+
+async def _agent_do_timeout(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    member: discord.Member = args["member"]
+    minutes = int(args["minutes"])
+    until = discord.utils.utcnow() + timedelta(minutes=minutes)
+    await member.timeout(until, reason=f"{args['reason']} (agent action confirmed by {ctx.actor})")
+    return f"Timed out {member.mention} for {minutes} minute(s)."
+
+
+async def _agent_do_lock(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    await set_channel_send_locked(channel, ctx.guild, True, args["reason"])
+    return f"Locked {channel.mention}."
+
+
+async def _agent_do_unlock(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    await set_channel_send_locked(channel, ctx.guild, False, args["reason"])
+    return f"Unlocked {channel.mention}."
+
+
+async def _agent_do_post_message(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    if not channel.permissions_for(ctx.actor).send_messages:
+        raise agent_tools.ToolError(f"You cannot send messages in {channel.mention}.")
+    text, problem = screen_agent_text(args["text"])
+    if problem:
+        raise agent_tools.ToolError(problem)
+    await channel.send(text, allowed_mentions=AGENT_NO_MENTIONS)
+    return f"Posted a message in {channel.mention}."
+
+
+async def _agent_do_schedule_followup(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    minutes = int(args["minutes"])
+    text, problem = screen_agent_text(args["text"])
+    if problem:
+        raise agent_tools.ToolError(problem)
+    channel = ctx.channel  # follow-ups go only to the channel where &agent was invoked
+
+    async def fire_followup() -> None:
+        await asyncio.sleep(minutes * 60)
+        try:
+            await channel.send(f"Follow-up: {text}", allowed_mentions=AGENT_NO_MENTIONS)
+        except discord.HTTPException:
+            pass
+
+    task = asyncio.create_task(fire_followup())
+    AGENT_FOLLOWUP_TASKS.add(task)
+    task.add_done_callback(AGENT_FOLLOWUP_TASKS.discard)
+    return f"Follow-up scheduled in {channel.mention} in {minutes} minute(s)."
+
+
+def build_agent_registry() -> agent_tools.ToolRegistry:
+    A = agent_tools.ArgSpec
+    T = agent_tools.AgentTool
+    RO, CQ = agent_tools.READ_ONLY, agent_tools.CONSEQUENTIAL
+    member_arg = A("member", "member", "Member mention or ID.")
+    channel_opt = A("channel", "channel", "Channel mention or ID (defaults to the current channel).", required=False)
+    reason_arg = A("reason", "str", "Reason recorded in the mod-log.", max_length=300)
+    registry = agent_tools.ToolRegistry(is_moderator=is_moderator)
+    for tool in (
+        T("member_info", "Look up a member's profile, roles and timeout state.", (member_arg,), RO, _agent_member_info),
+        T("channel_info", "Look up a channel's topic, slowmode and lock state.", (channel_opt,), RO, _agent_channel_info),
+        T("warn_count", "Count a member's warnings and show the latest reasons.", (member_arg,), RO,
+          _agent_warn_count, requires_moderator=True),
+        T("modlog_tail", "Read the most recent mod-log entries.",
+          (A("limit", "int", "How many log messages to read.", required=False, default=5, minimum=1, maximum=10),),
+          RO, _agent_modlog_tail, requires_moderator=True),
+        T("xp_lookup", "Read a member's XP, streak and rank.", (member_arg,), RO, _agent_xp_lookup),
+        T("economy_lookup", "Read a member's economy profile (cash, net worth).", (member_arg,), RO, _agent_economy_lookup),
+        T("search_messages", "Search the bot's recent in-memory message buffers for text.",
+          (A("query", "str", "Case-insensitive text to find.", max_length=100),
+           A("limit", "int", "Max matches.", required=False, default=5, minimum=1, maximum=10)),
+          RO, _agent_search_messages),
+        T("warn", "Warn a member (needs moderator confirmation).", (member_arg, reason_arg), CQ, _agent_do_warn,
+          required_permission="manage_messages", modlog_action="Warn", validate=_agent_screen_text_args),
+        T("timeout", "Time out a member (needs moderator confirmation).",
+          (member_arg, A("minutes", "int", "Timeout length in minutes.", minimum=1, maximum=40320), reason_arg),
+          CQ, _agent_do_timeout, required_permission="moderate_members", modlog_action="Mute",
+          validate=_agent_screen_text_args),
+        T("lock_channel", "Stop @everyone from sending messages in a channel (needs confirmation).",
+          (channel_opt, reason_arg), CQ, _agent_do_lock, required_permission="manage_channels",
+          modlog_action="Lock Channel", validate=_agent_screen_text_args),
+        T("unlock_channel", "Re-allow @everyone to send messages in a channel (needs confirmation).",
+          (channel_opt, reason_arg), CQ, _agent_do_unlock, required_permission="manage_channels",
+          modlog_action="Unlock Channel", validate=_agent_screen_text_args),
+        T("post_message", "Post a message as the bot (needs confirmation).",
+          (A("text", "str", "Message text.", max_length=1500), channel_opt), CQ, _agent_do_post_message,
+          modlog_action="Post Message", validate=_agent_screen_text_args),
+        T("schedule_followup", "Post a follow-up note in this channel after a delay (needs confirmation).",
+          (A("minutes", "int", "Delay in minutes.", minimum=1, maximum=1440),
+           A("text", "str", "Follow-up text.", max_length=500)),
+          CQ, _agent_do_schedule_followup, modlog_action="Schedule Follow-up", validate=_agent_screen_text_args),
+    ):
+        registry.register(tool)
+    return registry
+
+
+async def _agent_complete(messages: list[dict[str, str]]) -> str:
+    # Existing governor-routed completion path (Groq goes through GROQ_BUDGET).
+    return await request_ai_completion(
+        messages,
+        max_tokens=AGENT_MAX_TOKENS,
+        temperature=0.2,
+        policy_key="agent",
+        include_fallback_notice=False,
+    )
+
+
+AGENT_REGISTRY = build_agent_registry()
+AGENT_PENDING = agent_tools.PendingActionManager(is_moderator=is_moderator, mod_log=send_mod_log)
+AGENT_RUNNER = agent_core.AgentRunner(
+    registry=AGENT_REGISTRY,
+    pending=AGENT_PENDING,
+    complete=_agent_complete,
+    limits=AGENT_LIMITS,
+)
+
+
+@bot.command(name="agent")
+@commands.guild_only()
+@commands.cooldown(2, 20, commands.BucketType.user)
+async def agent_command(ctx: commands.Context, *, request: str | None = None) -> None:
+    if not is_ai_configured():
+        await ctx.channel.send(ai_setup_message())
+        return
+    request = (request or "").strip()
+    if not request:
+        await ctx.channel.send(f"Usage: `{PREFIX}agent <what you need>`")
+        return
+    if len(request) > 1500:
+        await ctx.channel.send("Agent requests must be under `1500` characters.")
+        return
+
+    agent_ctx = agent_tools.AgentContext(guild=ctx.guild, channel=ctx.channel, author=ctx.author)
+    async with ctx.typing():
+        result = await AGENT_RUNNER.run(request, agent_ctx)
+
+    reply, _ = screen_agent_text(result.reply)
+    for chunk in split_message(reply):
+        await ctx.channel.send(chunk, allowed_mentions=AGENT_NO_MENTIONS)
+
+    for action in result.pending_actions:
+        if action.status != agent_tools.PENDING:
+            continue
+        card, problem = screen_agent_text(agent_tools.render_card(action))
+        if problem:
+            AGENT_PENDING.expire(action.id)
+            await ctx.channel.send(f"Agent action #{action.id} was withheld by the safety filter.")
+            continue
+        view = agent_tools.build_pending_action_view(AGENT_PENDING, action)
+        view.message = await ctx.channel.send(card, view=view, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+# ---------------------------------------------------------------------------
+# Agentic automation (phase 3): scheduled agent tasks, escalation proposals,
+# engagement nudges. All OFF by default; enabled per server via the "agentic"
+# block in mod_config.json (see `&agentic`).
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Crush-o-Meter game (phase 4). Replaces the old history-mining aicrush.
+# ---------------------------------------------------------------------------
+
+CRUSH_GAME_STATE = crush_game.CrushGameState()
+GROQ_BUDGET.feature_caps.setdefault(
+    crush_game.FEATURE, env_int("CRUSH_GAME_DAILY_CAP", crush_game.DEFAULT_DAILY_CAP, 1)
+)
+GROQ_BUDGET.feature_caps.setdefault(
+    crush_game.FLAVOR_FEATURE, env_int("CRUSH_GAME_FLAVOR_DAILY_CAP", crush_game.DEFAULT_DAILY_CAP, 1)
+)
+
+
+async def _crush_game_flavor(prompt: str) -> str:
+    # Optional one-line joke. Only on Groq, so it always goes through the budget
+    # governor (with its own per-feature cap); otherwise the game is template-only.
+    if AI_PROVIDER != "groq" or not GROQ_API_KEY:
+        return ""
+    return await request_groq_completion(
+        [
+            {"role": "system", "content": "You write one short, wholesome joke line for a party game."},
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=80,
+        temperature=0.9,
+        include_fallback_notice=False,
+        feature=crush_game.FLAVOR_FEATURE,
+    )
+
+
+CRUSH_GAME = crush_game.CrushGame(
+    state=CRUSH_GAME_STATE,
+    admit_feature=GROQ_BUDGET.try_admit_feature,
+    prefix=PREFIX,
+    flavor=_crush_game_flavor,
+)
+
+
+def load_crush_game_state() -> None:
+    global CRUSH_GAME_STATE
+    # The legacy aicrush file is deliberately neither read nor deleted here.
+    CRUSH_GAME_STATE = crush_game.CrushGameState(read_state(CRUSH_GAME_STATE_KEY))
+    CRUSH_GAME.state = CRUSH_GAME_STATE
+
+
+def save_crush_game_state(force: bool = False) -> None:
+    if (force or CRUSH_GAME_STATE.dirty) and write_state(CRUSH_GAME_STATE_KEY, CRUSH_GAME_STATE.data):
+        CRUSH_GAME_STATE.dirty = False
+
+
+async def refuse_fun_excluded(ctx: commands.Context, member: Any) -> bool:
+    """True (and a reply sent) if ``member`` used &exclude; fun features must skip them."""
+    if ctx.guild is None or member is None:
+        return False
+    if CRUSH_GAME.is_excluded(ctx.guild.id, member.id):
+        await ctx.send(CRUSH_GAME.excluded_text())
+        return True
+    return False
+
+
+@bot.hybrid_command(name="crushmeter")
+@commands.cooldown(3, 60, commands.BucketType.user)
+@commands.guild_only()
+async def crushmeter_command(
+    ctx: commands.Context, member: discord.Member | None = None, *, answer: str = ""
+) -> None:
+    """Crush-o-Meter joke game about you. Naming a member is only a random pairing."""
+    if member is not None and getattr(member, "bot", False):
+        await ctx.send("Bots are too busy beeping to play the Crush-o-Meter. 🤖")
+        return
+    # Inputs are only what the invoker deliberately gives the game: their answer,
+    # or one of their OWN messages they reply to. Nobody else's messages are read.
+    supplied = answer
+    reference = getattr(ctx.message, "reference", None) if ctx.message is not None else None
+    resolved = getattr(reference, "resolved", None)
+    if not supplied and isinstance(resolved, discord.Message):
+        supplied = crush_game.pointed_input(ctx.author.id, resolved.author.id, resolved.content)
+    result = await CRUSH_GAME.play(ctx.guild, ctx.author, member, answer=supplied)
+    save_crush_game_state()
+    await ctx.send(result, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="crushgame")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def crush_game_admin_command(
+    ctx: commands.Context, mode: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    mode = (mode or "status").strip().lower()
+    if mode in {"on", "enable"}:
+        target_channel = channel or ctx.channel
+        posted = await CRUSH_GAME.enable(ctx.guild.id, target_channel)
+        save_crush_game_state(force=True)
+        note = f" Notice posted in {target_channel.mention}." if posted else " (The one-time notice was already posted.)"
+        await ctx.send(f"Crush-o-Meter game enabled.{note}")
+    elif mode in {"off", "disable"}:
+        CRUSH_GAME.disable(ctx.guild.id)
+        save_crush_game_state(force=True)
+        await ctx.send("Crush-o-Meter game disabled.")
+    else:
+        state = "on" if CRUSH_GAME.is_enabled(ctx.guild.id) else "off"
+        await ctx.send(f"Crush-o-Meter game is **{state}**. Use `{PREFIX}crushgame on [#channel]` or `off`.")
+
+
+def _legacy_aicrush_paths() -> list[Path]:
+    # The legacy data only ever existed as files under data/, whatever backend is active.
+    legacy_files = storage.JsonFileBackend(DATA_DIR)
+    path = legacy_files.path_for(LEGACY_AICRUSH_STATE_KEY)
+    return [path, legacy_files.backup_path(path)]
+
+
+@bot.command(name="legacydata")
+@commands.is_owner()
+async def legacy_data_command(ctx: commands.Context, action: str = "status", confirm: str = "") -> None:
+    """Owner-only: inspect or delete the old aicrush data file (never read by the bot)."""
+    paths = _legacy_aicrush_paths()
+    action = (action or "status").strip().lower()
+    if action == "wipe":
+        if confirm.strip().lower() != "confirm":
+            await ctx.send(
+                f"This permanently deletes the old aicrush data file(s). Run `{PREFIX}legacydata wipe confirm` to proceed."
+            )
+            return
+        removed = crush_game.delete_legacy_files(paths)
+        await ctx.send(
+            f"Deleted {len(removed)} legacy aicrush file(s)." if removed else "No legacy aicrush files found."
+        )
+        return
+    present = crush_game.legacy_files_present(paths)
+    if present:
+        await ctx.send(
+            f"{len(present)} legacy aicrush file(s) are still on disk. The bot does not read them. "
+            f"Delete with `{PREFIX}legacydata wipe confirm`."
+        )
+    else:
+        await ctx.send("No legacy aicrush files are on disk.")
+
+
+@bot.command(name="exclude")
+@commands.guild_only()
+async def exclude_command(ctx: commands.Context) -> None:
+    CRUSH_GAME.exclude(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send(
+        "Done. You're excluded from fun features: you will never be analyzed or named in a game "
+        f"result, and your stored fun-feature data was deleted. Changed your mind? `{PREFIX}include`."
+    )
+
+
+@bot.command(name="include")
+@commands.guild_only()
+async def include_command(ctx: commands.Context) -> None:
+    CRUSH_GAME.include(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send("You're back in the fun features. 🎉")
+
+
+@bot.command(name="wipefun", aliases=["forgetfun"])
+@commands.guild_only()
+async def wipe_fun_command(ctx: commands.Context) -> None:
+    """Delete your stored fun-feature data (crush game answers, crush guesses)."""
+    CRUSH_GAME.wipe(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send(
+        f"Your stored fun-feature data was deleted. To also opt out of fun features, use `{PREFIX}exclude`."
+    )
+
+
+AGENTIC_STATE = agentic_automation.AgenticState()
+AGENTIC_RECENT_CASES: dict[tuple[int, int], deque[str]] = defaultdict(lambda: deque(maxlen=10))
+# Per-feature daily caps in the budget governor (GROQ_FEATURE_DAILY_CAPS overrides these).
+for _agentic_feature, _agentic_env, _agentic_default in (
+    (agentic_automation.FEATURE_SCHEDULED, "AGENTIC_SCHEDULED_DAILY_CAP", 50),
+    (agentic_automation.FEATURE_ESCALATION, "AGENTIC_ESCALATION_DAILY_CAP", 50),
+    (agentic_automation.FEATURE_NUDGE, "AGENTIC_NUDGE_DAILY_CAP", 100),
+):
+    GROQ_BUDGET.feature_caps.setdefault(_agentic_feature, env_int(_agentic_env, _agentic_default, 1))
+
+
+def load_agentic_state() -> None:
+    global AGENTIC_STATE
+    AGENTIC_STATE = agentic_automation.AgenticState(read_state(AGENTIC_STATE_KEY))
+    AGENTIC_SCHEDULER.state = AGENTIC_STATE
+    AGENTIC_ESCALATION.state = AGENTIC_STATE
+    AGENTIC_NUDGES.state = AGENTIC_STATE
+
+
+def flush_agentic_state() -> None:
+    if AGENTIC_STATE.dirty and write_state(AGENTIC_STATE_KEY, AGENTIC_STATE.data):
+        AGENTIC_STATE.dirty = False
+
+
+def get_guild_agentic_config(guild_id: int) -> agentic_automation.AgenticConfig:
+    return agentic_automation.config_for_guild(load_mod_config(), guild_id)
+
+
+def _agentic_raw_block(config: dict, guild_id: int) -> dict:
+    guild_cfg = config.setdefault(str(guild_id), {})
+    block = guild_cfg.get(agentic_automation.CONFIG_KEY)
+    if not isinstance(block, dict):
+        block = {}
+        guild_cfg[agentic_automation.CONFIG_KEY] = block
+    return block
+
+
+def _agentic_complete(policy_key: str):
+    async def complete(messages: list[dict[str, str]]) -> str:
+        # Same governor-routed path as &agent, under its own feature cap.
+        return await request_ai_completion(
+            messages,
+            max_tokens=AGENT_MAX_TOKENS,
+            temperature=0.2,
+            policy_key=policy_key,
+            include_fallback_notice=False,
+        )
+
+    return complete
+
+
+async def _agentic_post(channel: Any, text: str) -> None:
+    safe, _ = screen_agent_text(text)
+    for chunk in split_message(safe):
+        await channel.send(chunk, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+async def _agentic_post_card(channel: Any, action: agent_tools.PendingAction) -> None:
+    card, problem = screen_agent_text(agent_tools.render_card(action))
+    if problem:
+        AGENT_PENDING.expire(action.id)
+        await channel.send(f"Agent action #{action.id} was withheld by the safety filter.")
+        return
+    view = agent_tools.build_pending_action_view(AGENT_PENDING, action)
+    view.message = await channel.send(card, view=view, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+async def _agentic_case_history(guild: discord.Guild, member: Any) -> list[str]:
+    # Read-only: stored warnings plus the recent AutoMod cases seen this session.
+    lines: list[str] = []
+    for entry in load_warnings().get(str(guild.id), {}).get(str(member.id), [])[-5:]:
+        if isinstance(entry, dict):
+            lines.append(f"Warning: {str(entry.get('reason', ''))[:150]} ({entry.get('timestamp', '?')})")
+    lines.extend(AGENTIC_RECENT_CASES.get((guild.id, member.id), []))
+    return lines
+
+
+def _agentic_mod_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    channel_id = get_guild_mod_log_channel_id(guild.id)
+    channel = guild.get_channel(channel_id) if channel_id else None
+    return channel if isinstance(channel, discord.TextChannel) else None
+
+
+def _agentic_on_escalation_accept(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> None:
+    if str(args.get("recommendation")) == "watch":
+        member = args.get("member")
+        watch = AGENTIC_STATE.guild(ctx.guild.id)["watchlist"]
+        watch[str(getattr(member, "id", 0))] = time.time()
+        AGENTIC_STATE.mark()
+
+
+async def _agentic_send_nudge(channel: Any, member_id: int, text: str) -> bool:
+    try:
+        await channel.send(
+            f"<@{member_id}> {text}",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=member_id)]),
+        )
+        return True
+    except discord.HTTPException:
+        return False
+
+
+AGENTIC_SCHEDULER = agentic_automation.ScheduledTaskScheduler(
+    state=AGENTIC_STATE,
+    registry=AGENT_REGISTRY,
+    pending=AGENT_PENDING,
+    complete=_agentic_complete(agentic_automation.FEATURE_SCHEDULED),
+    post=_agentic_post,
+    post_card=_agentic_post_card,
+    limits=AGENT_LIMITS,
+)
+AGENTIC_ESCALATION = agentic_automation.EscalationMonitor(
+    state=AGENTIC_STATE,
+    pending=AGENT_PENDING,
+    post_card=_agentic_post_card,
+    case_history=_agentic_case_history,
+    complete=_agentic_complete(agentic_automation.FEATURE_ESCALATION),
+    resolve_mod_channel=_agentic_mod_channel,
+    on_accept=_agentic_on_escalation_accept,
+)
+AGENTIC_NUDGES = agentic_automation.NudgeEngine(
+    state=AGENTIC_STATE,
+    admit_feature=GROQ_BUDGET.try_admit_feature,
+    send=_agentic_send_nudge,
+)
+
+
+async def agentic_on_automod_violation(message: discord.Message, action: str, reason: str) -> None:
+    if message.guild is None or not isinstance(message.author, discord.Member):
+        return
+    config = get_guild_agentic_config(message.guild.id)
+    if not config.escalation.enabled:
+        return
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    AGENTIC_RECENT_CASES[(message.guild.id, message.author.id)].append(
+        f"AutoMod: {action} - {reason[:120]} ({stamp} UTC)"
+    )
+    try:
+        await AGENTIC_ESCALATION.on_violation(message.guild, message.author, config)
+    except Exception as error:
+        print(f"[AGENTIC ESCALATION ERROR] guild={message.guild.id} error={error}")
+
+
+def _agentic_nudge_candidates(guild: discord.Guild, config: agentic_automation.AgenticConfig):
+    opted_in = AGENTIC_NUDGES.opted_in(guild.id)
+    if not opted_in:
+        return []
+    users = get_guild_engagement_state(guild.id).get("users", {})
+    if not isinstance(users, dict):
+        return []
+    tz = _safe_zoneinfo(get_guild_engagement_timezone(guild.id))
+    quests_on = config.nudges.quests and get_guild_quest_mode_enabled(guild.id)
+
+    def day_of(ts: float) -> str:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(tz).strftime("%Y-%m-%d")
+
+    def open_quests(member_id: int) -> int:
+        row = users.get(str(member_id))
+        if not isinstance(row, dict):
+            return 0
+        quests, _, completed = get_user_daily_quests(guild.id, row)
+        return sum(1 for q in quests if str(q.get("id", "")) not in completed)
+
+    return agentic_automation.build_nudge_candidates(
+        {k: v for k, v in users.items() if str(k).isdigit() and int(k) in set(opted_in)},
+        opted_in=opted_in,
+        today=_guild_day_key(guild.id),
+        day_of=day_of,
+        open_quests=open_quests if quests_on else None,
+    )
+
+
+async def run_agentic_tick() -> None:
+    for guild in bot.guilds:
+        config = get_guild_agentic_config(guild.id)
+        try:
+            if config.scheduled_enabled and is_ai_configured():
+                await AGENTIC_SCHEDULER.tick(guild, config)
+            if config.nudges.enabled:
+                channel = guild.get_channel(config.nudges.channel_id) if config.nudges.channel_id else None
+                if channel is None:
+                    channel = resolve_engagement_channel(guild)
+                await AGENTIC_NUDGES.tick(guild, config, _agentic_nudge_candidates(guild, config), channel)
+        except Exception as error:
+            print(f"[AGENTIC TICK ERROR] guild={guild.id} error={error}")
+    flush_agentic_state()
+
+
+@tasks.loop(minutes=1.0)
+async def agentic_tick_loop() -> None:
+    await run_agentic_tick()
+
+
+@agentic_tick_loop.before_loop
+async def _before_agentic_tick_loop() -> None:
+    await bot.wait_until_ready()
+
+
+def _agentic_status_lines(guild: discord.Guild) -> list[str]:
+    config = get_guild_agentic_config(guild.id)
+    esc, ndg = config.escalation, config.nudges
+    lines = [
+        f"Scheduled tasks: `{'on' if config.scheduled_enabled else 'off'}`",
+    ]
+    for task in config.tasks:
+        used = AGENTIC_SCHEDULER.calls_today(guild.id, task.name)
+        lines.append(
+            f"- `{task.name}` [{'enabled' if task.enabled else 'disabled'}] `{task.schedule}` UTC -> "
+            f"<#{task.channel_id}> (calls today {used}/{task.daily_cap})"
+        )
+    lines.append(
+        f"Escalation proposals: `{'on' if esc.enabled else 'off'}` (threshold {esc.threshold} in "
+        f"{esc.window_hours:g}h, channel {f'<#{esc.mod_channel_id}>' if esc.mod_channel_id else 'mod-log'})"
+    )
+    lines.append(
+        f"Engagement nudges: `{'on' if ndg.enabled else 'off'}` (sent today "
+        f"{AGENTIC_NUDGES.sent_today(guild.id)}/{ndg.server_daily_cap}, opted in "
+        f"{len(AGENTIC_NUDGES.opted_in(guild.id))})"
+    )
+    return lines
+
+
+AGENTIC_USAGE = (
+    f"`{PREFIX}agentic status`\n"
+    f"`{PREFIX}agentic scheduled on|off`\n"
+    f"`{PREFIX}agentic task add <name> | <cron or @daily/@weekly> | #channel | <prompt>`\n"
+    f"`{PREFIX}agentic task enable|disable|remove <name>`\n"
+    f"`{PREFIX}agentic task cap <name> <calls per day>`\n"
+    f"`{PREFIX}agentic escalation on|off [threshold] [#mod-channel]`\n"
+    f"`{PREFIX}agentic nudges on|off [#channel] [server daily cap]`\n"
+    "New tasks start disabled. Schedules are evaluated in UTC."
+)
+
+
+@bot.command(name="agentic")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def agentic_command(ctx: commands.Context, *, args: str | None = None) -> None:
+    text = (args or "").strip()
+    words = text.split()
+    sub = words[0].lower() if words else "status"
+    if sub == "status":
+        await ctx.send("\n".join(_agentic_status_lines(ctx.guild)), allowed_mentions=AGENT_NO_MENTIONS)
+        return
+
+    config = load_mod_config()
+    block = _agentic_raw_block(config, ctx.guild.id)
+    channel_ids = [c.id for c in ctx.message.channel_mentions]
+
+    def toggle(word: str) -> bool | None:
+        return {"on": True, "off": False}.get(word.lower())
+
+    if sub in {"scheduled", "escalation", "nudges"} and len(words) >= 2 and toggle(words[1]) is not None:
+        key = "scheduled_tasks" if sub == "scheduled" else sub
+        section = block.setdefault(key, {})
+        section["enabled"] = toggle(words[1])
+        numbers = [int(w) for w in words[2:] if w.isdigit()]
+        if sub == "escalation":
+            if numbers:
+                section["threshold"] = max(1, min(100, numbers[0]))
+            if channel_ids:
+                section["mod_channel_id"] = channel_ids[0]
+        if sub == "nudges":
+            if numbers:
+                section["server_daily_cap"] = max(0, min(agentic_automation.MAX_NUDGE_SERVER_DAILY_CAP, numbers[0]))
+            if channel_ids:
+                section["channel_id"] = channel_ids[0]
+        save_mod_config(config)
+        await ctx.send(f"Agentic `{sub}` is now `{words[1].lower()}`.")
+        return
+
+    if sub == "task" and len(words) >= 2:
+        action = words[1].lower()
+        section = block.setdefault("scheduled_tasks", {})
+        tasks_raw = section.setdefault("tasks", [])
+        if action == "add":
+            parts = [p.strip() for p in text.split(None, 2)[2].split("|")] if len(words) > 2 else []
+            if len(parts) != 4 or not channel_ids:
+                await ctx.send(f"Usage: `{PREFIX}agentic task add <name> | <schedule> | #channel | <prompt>`")
+                return
+            name, schedule, _, prompt = parts
+            try:
+                agentic_automation.CronSchedule(schedule)
+            except ValueError as error:
+                await ctx.send(f"Invalid schedule: {error}")
+                return
+            if any(str(t.get("name", "")).lower() == name.lower() for t in tasks_raw if isinstance(t, dict)):
+                await ctx.send(f"A task named `{name}` already exists.")
+                return
+            if len(tasks_raw) >= agentic_automation.MAX_TASKS_PER_GUILD:
+                await ctx.send(f"At most {agentic_automation.MAX_TASKS_PER_GUILD} tasks per server.")
+                return
+            task = {"name": name[:50], "schedule": schedule, "channel_id": channel_ids[0],
+                    "prompt": prompt[: agentic_automation.MAX_PROMPT_CHARS], "enabled": False,
+                    "daily_cap": agentic_automation.DEFAULT_TASK_DAILY_CAP}
+            if agentic_automation.parse_task(task) is None:
+                await ctx.send("That task is incomplete; name, schedule, channel and prompt are required.")
+                return
+            tasks_raw.append(task)
+            save_mod_config(config)
+            await ctx.send(f"Task `{name}` added (disabled). Enable it with `{PREFIX}agentic task enable {name}`.")
+            return
+        if action in {"enable", "disable", "remove", "cap"} and len(words) >= 3:
+            name = words[2]
+            match = next((t for t in tasks_raw if isinstance(t, dict) and str(t.get("name", "")).lower() == name.lower()), None)
+            if match is None:
+                await ctx.send(f"No task named `{name}`.")
+                return
+            if action == "remove":
+                tasks_raw.remove(match)
+            elif action == "cap":
+                if len(words) < 4 or not words[3].isdigit():
+                    await ctx.send(f"Usage: `{PREFIX}agentic task cap <name> <calls per day>`")
+                    return
+                match["daily_cap"] = max(0, min(agentic_automation.MAX_TASK_DAILY_CAP, int(words[3])))
+            else:
+                match["enabled"] = action == "enable"
+            save_mod_config(config)
+            await ctx.send(f"Task `{name}`: {action} done.")
+            return
+
+    await ctx.send(AGENTIC_USAGE)
+
+
+@bot.command(name="nudges")
+@commands.guild_only()
+async def nudges_command(ctx: commands.Context, setting: str | None = None) -> None:
+    choice = (setting or "").strip().lower()
+    if choice not in {"on", "off"}:
+        state = "on" if AGENTIC_NUDGES.is_opted_in(ctx.guild.id, ctx.author.id) else "off"
+        await ctx.send(f"Your streak/quest reminders are `{state}`. Use `{PREFIX}nudges on|off`.")
+        return
+    AGENTIC_NUDGES.set_opt_in(ctx.guild.id, ctx.author.id, choice == "on")
+    flush_agentic_state()
+    note = "" if get_guild_agentic_config(ctx.guild.id).nudges.enabled else " (reminders are currently off on this server)"
+    await ctx.send(f"Streak/quest reminders `{choice}`{note}.")
+
+
+@bot.command(name="confess", aliases=["confession"])
+async def confess_prefix_redirect(ctx: commands.Context, *, _ignored: str = "") -> None:
+    # Normally intercepted in on_message first; kept so the names stay reserved.
+    # Confession text is never accepted through public prefix commands.
+    await send_prefix_confession_warning(ctx.channel)
+
+
 @bot.event
 async def on_command_error(ctx: commands.Context, error: Exception) -> None:
     original_error = getattr(error, "original", error)
@@ -23420,53 +22577,121 @@ CRUSH_MODEL = os.getenv("CRUSH_MODEL", "openai/gpt-oss-120b").strip() or "openai
 CRUSH_REASONING_EFFORT = os.getenv("CRUSH_REASONING_EFFORT", "high").strip() or "high"
 CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "400") or 400))
 CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "12") or 12))
+CRUSH_SCAN_CONCURRENCY = 4
 crush_state = crush_guess.CrushState(CRUSH_STATE_FILE)
 crush_gate = crush_guess.RateGate(
     daily_cap=max(1, int(os.getenv("CRUSH_DAILY_CAP", str(crush_guess.DEFAULT_DAILY_CAP)) or crush_guess.DEFAULT_DAILY_CAP))
 )
+crush_cache = crush_guess.ResultCache()
+
+
+def crush_scan_channels(guild: discord.Guild) -> list[Any]:
+    """Text channels and active threads Bell can read, most recently active first.
+
+    Sidebar order would put #rules and #announcements first; recent activity is a
+    much better proxy for where people actually talk.
+    """
+    me = guild.me
+    if me is None:
+        return []
+    readable = [
+        c for c in [*guild.text_channels, *guild.threads]
+        if c.permissions_for(me).view_channel and c.permissions_for(me).read_message_history
+    ]
+    readable.sort(key=lambda c: c.last_message_id or 0, reverse=True)
+    return readable[:CRUSH_MAX_CHANNELS]
 
 
 async def collect_crush_messages(guild: discord.Guild, target_id: int) -> list[crush_guess.Msg]:
     """Read recent history into memory only. Nothing here is written anywhere."""
-    msgs: list[crush_guess.Msg] = []
-    me = guild.me
-    channels = [
-        c for c in guild.text_channels
-        if me is not None and c.permissions_for(me).read_message_history and c.permissions_for(me).view_channel
-    ][:CRUSH_MAX_CHANNELS]
-    for channel in channels:
-        try:
-            async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
-                ref = m.reference.resolved if m.reference else None
-                reply_author = ref.author.id if isinstance(ref, discord.Message) else None
-                msgs.append(crush_guess.Msg(
-                    id=m.id, channel_id=channel.id, author_id=m.author.id,
-                    content=m.content or "", created_at=m.created_at.timestamp(),
-                    reply_to_author_id=reply_author,
-                    mention_ids=tuple(u.id for u in m.mentions),
-                    is_bot=bool(m.author.bot),
-                ))
-        except (discord.Forbidden, discord.HTTPException):
-            continue
-    return msgs
+    gate = asyncio.Semaphore(CRUSH_SCAN_CONCURRENCY)
+
+    async def scan(channel: Any) -> list[crush_guess.Msg]:
+        found: list[crush_guess.Msg] = []
+        async with gate:
+            try:
+                async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
+                    ref = m.reference.resolved if m.reference else None
+                    reply_author = ref.author.id if isinstance(ref, discord.Message) else None
+                    found.append(crush_guess.Msg(
+                        id=m.id, channel_id=channel.id, author_id=m.author.id,
+                        content=m.content or "", created_at=m.created_at.timestamp(),
+                        reply_to_author_id=reply_author,
+                        mention_ids=tuple(u.id for u in m.mentions),
+                        is_bot=bool(m.author.bot),
+                    ))
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        return found
+
+    batches = await asyncio.gather(*(scan(c) for c in crush_scan_channels(guild)))
+    return [msg for batch in batches for msg in batch]
+
+
+def crush_embed(result: crush_guess.CrushResult, *, cached: bool) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"\U0001f498 Crush guess for {result.target_name}",
+        color=discord.Color.from_rgb(235, 69, 158),
+    )
+    if not result.partners:
+        embed.description = "Nothing to go on: no clear conversations with anyone in the history I can read."
+    else:
+        rows = []
+        for name, score, fraction, direction in result.partners:
+            icon = {"mutual": "\U0001f49e", "chats nearby": "\U0001f4ac"}.get(direction, "\U0001f440")
+            label = f"{icon} {direction}" if direction else ""
+            rows.append(f"**{discord.utils.escape_markdown(name)}** `{crush_guess.meter(fraction)}` {score}  {label}".rstrip())
+        embed.add_field(name="Chemistry meter", value="\n".join(rows)[:1024], inline=False)
+        if result.chemistry:
+            embed.add_field(name="Chemistry read", value=result.chemistry[:1024], inline=False)
+        if result.vibe_tags:
+            embed.add_field(name="Vibe", value=" · ".join(result.vibe_tags)[:1024], inline=False)
+        if result.guess_name:
+            guess = (
+                f"**{discord.utils.escape_markdown(result.guess_name)}** "
+                f"`{crush_guess.meter(result.confidence)}` {int(result.confidence * 100)}% sure\n{result.gender_line}."
+            )
+        else:
+            guess = "No clear guess. The chemistry is a mystery (or very well hidden)."
+        embed.add_field(name="Likely crush (a guess)", value=guess[:1024], inline=False)
+    footer = f"{crush_guess.DISCLAIMER.replace('`', '')} · {result.lines_used} chat lines"
+    if cached:
+        footer += " · same result as earlier (cached up to 30 min)"
+    embed.set_footer(text=footer[:2048])
+    return embed
+
+
+async def send_crush_result(ctx: commands.Context, result: crush_guess.CrushResult, *, cached: bool) -> None:
+    try:
+        await ctx.send(embed=crush_embed(result, cached=cached), allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        await send_chunked(ctx, result.text())
 
 
 @bot.hybrid_command(name="crush")
 @commands.guild_only()
-async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
-    """Playful AI guess of who a member talks to most. Opt out with /nocrush."""
+async def crush_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
+    """Playful AI guess of who a member (or you) vibes with most. Opt out with /nocrush."""
     guild = ctx.guild
+    member = member or ctx.author
     if member.bot:
         await ctx.send("This command is for server members only.")
         return
-    if not crush_state.notice_posted(guild.id):
-        await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
+    if not crush_state.enabled(guild.id):
+        if crush_state.notice_posted(guild.id):
+            await ctx.send("/crush is switched off in this server. An admin can run `&crushguess on`.")
+        else:
+            await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
         return
     if crush_state.opted_out(guild.id, member.id):
         await ctx.send("That member opted out of /crush.")
         return
     if crush_state.opted_out(guild.id, ctx.author.id):
         await ctx.send("You opted out of /crush, so you can't run it either. Use `/crushme` to rejoin.")
+        return
+    cached = crush_cache.get(guild.id, member.id)
+    if cached is not None:
+        await send_crush_result(ctx, cached, cached=True)
         return
     reason = crush_gate.check(guild.id, ctx.author.id)
     if reason:
@@ -23476,23 +22701,26 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
     async with ctx.typing():
         excluded = crush_state.opted_out_set(guild.id)
         msgs = await collect_crush_messages(guild, member.id)
-        counts = crush_guess.count_interactions(msgs, member.id, excluded)
+        bonds = crush_guess.analyze_bonds(msgs, member.id, excluded, now=time.time())
+        counts = crush_guess.rank_bonds(bonds)
         text, names, lines = crush_guess.build_history_file(
             msgs, member.id, excluded, counts, crush_guess.history_char_budget()
         )
         if lines < 5:
-            await ctx.send("Not enough readable chat from that member to guess anything.")
+            crush_gate.refund(guild.id)
+            await ctx.send("Not enough readable chat from that member to guess anything (this didn't use up today's budget).")
             return
         model_json: dict = {}
         try:
             raw = await request_groq_completion(
-                crush_guess.build_messages(text, counts, names),
+                crush_guess.build_messages(text, counts, names, bonds),
                 max_tokens=crush_guess.OUTPUT_TOKEN_CAP,
                 temperature=0.7,
                 model_override=CRUSH_MODEL,
                 fallback_models=[],
                 reasoning_effort=CRUSH_REASONING_EFFORT,
                 include_fallback_notice=False,
+                feature="crush",
             )
             model_json = crush_guess.parse_model_json(raw)
         except Exception as exc:  # noqa: BLE001 - report and keep the local counts
@@ -23506,16 +22734,20 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
             return m.display_name if m else "someone"
 
         display = {uid: display_for(uid) for uid in counts}
-        reply = crush_guess.render_result(
+        result = crush_guess.build_result(
             target_name=member.display_name,
             counts=counts, names=names, display=display, model_json=model_json,
-            target_gender=detect_member_gender_from_roles(member),
+            target_gender=crush_guess.gender_from_role_names([r.name for r in member.roles]),
             gender_of=lambda uid: (
-                detect_member_gender_from_roles(guild.get_member(uid)) if guild.get_member(uid) else None
+                crush_guess.gender_from_role_names([r.name for r in guild.get_member(uid).roles])
+                if guild.get_member(uid) else None
             ),
             lines_used=lines,
+            bonds=bonds,
         )
-    await send_chunked(ctx, reply)
+    if model_json:  # only cache a full answer; a failed model call can be retried
+        crush_cache.put(guild.id, member.id, result)
+    await send_crush_result(ctx, result, cached=False)
 
 
 @bot.hybrid_command(name="nocrush")
@@ -23523,6 +22755,7 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
 async def nocrush_command(ctx: commands.Context) -> None:
     """Opt out of /crush: you are never read, counted or named."""
     ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    crush_cache.clear_guild(ctx.guild.id)  # cached results may name them
     await ctx.send("Done. Bell will skip you in /crush." if ok else "Opted out for now, but saving failed, so it may not survive a restart.")
 
 
@@ -23537,18 +22770,335 @@ async def crushme_command(ctx: commands.Context) -> None:
 @bot.command(name="crushguess")
 @commands.guild_only()
 @commands.has_permissions(manage_guild=True)
-async def crushguess_admin(ctx: commands.Context, action: str = "", channel: discord.TextChannel | None = None) -> None:
-    """&crushguess on [#channel]: enable /crush and post the one-time notice."""
-    if action.lower() != "on":
-        await ctx.send("Usage: `&crushguess on [#channel]`")
-        return
-    if crush_state.notice_posted(ctx.guild.id):
-        await ctx.send("/crush is already enabled here.")
-        return
+async def crushguess_admin(ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None) -> None:
+    """&crushguess on [#channel] | off | status: switch /crush on or off in this server."""
+    action = (action or "status").strip().lower()
+    guild_id = ctx.guild.id
+    if action in {"on", "enable"}:
+        if crush_state.enabled(guild_id):
+            await ctx.send("/crush is already on here.")
+            return
+        if crush_state.notice_posted(guild_id):
+            crush_state.set_enabled(guild_id, True)
+            await ctx.send("/crush is back on. (The notice was already posted once, so it isn't repeated.)")
+            return
+        target = channel or ctx.channel
+        await target.send(crush_guess.NOTICE)
+        crush_state.mark_notice_posted(guild_id)
+        crush_state.set_enabled(guild_id, True)
+        await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
+    elif action in {"off", "disable"}:
+        crush_state.set_enabled(guild_id, False)
+        crush_cache.clear_guild(guild_id)
+        await ctx.send("/crush is off. Nothing is read until someone runs `&crushguess on` again.")
+    else:
+        state = "on" if crush_state.enabled(guild_id) else "off"
+        opted = len(crush_state.opted_out_set(guild_id))
+        await ctx.send(
+            f"/crush is **{state}** here ({opted} member(s) opted out). "
+            f"Use `{PREFIX}crushguess on [#channel]` or `{PREFIX}crushguess off`."
+        )
+
+
+# ---- Presence: Bell joins chats on its own, sparingly (see presence.py) ----
+PRESENCE_MODEL = os.getenv("PRESENCE_MODEL", "").strip() or None
+PRESENCE_MAX_LEVEL = os.getenv("PRESENCE_MAX_LEVEL", "light").strip() or "light"
+PRESENCE_STATE = presence.PresenceState(PRESENCE_STATE_FILE)
+PRESENCE_GATE = presence.PresenceGate(
+    cooldown=float(os.getenv("PRESENCE_COOLDOWN_SECONDS", str(presence.COOLDOWN_SECONDS)) or presence.COOLDOWN_SECONDS),
+    hourly_cap=int(os.getenv("PRESENCE_HOURLY_CAP", str(presence.HOURLY_CAP)) or presence.HOURLY_CAP),
+    daily_cap=int(os.getenv("PRESENCE_DAILY_CAP", str(presence.DAILY_CAP)) or presence.DAILY_CAP),
+    chance=float(os.getenv("PRESENCE_REPLY_CHANCE", str(presence.REPLY_CHANCE)) or presence.REPLY_CHANCE),
+)
+
+
+async def maybe_presence_reply(message: discord.Message) -> bool:
+    """Maybe reply unprompted. True only if a message was sent."""
+    guild = message.guild
+    channel = message.channel
+    if guild is None or not PRESENCE_STATE.channel_enabled(guild.id, channel.id):
+        return False
+    if message.author.bot:
+        return False
+    PRESENCE_GATE.note_human_message(channel.id)
+    if PRESENCE_STATE.opted_out(guild.id, message.author.id):
+        return False
+    if not presence.worth_considering(message.content):
+        return False
+    if PRESENCE_GATE.allowed(guild.id, channel.id) is not None or not PRESENCE_GATE.roll():
+        return False
+    PRESENCE_GATE.record_check(channel.id)
+    lines: list[presence.ChatLine] = []
+    async for m in channel.history(limit=presence.CONTEXT_LINES):
+        if not m.author.bot and PRESENCE_STATE.opted_out(guild.id, m.author.id):
+            continue
+        ref = m.reference.resolved if m.reference else None
+        lines.append(presence.ChatLine(
+            author_id=m.author.id,
+            author_name=getattr(m.author, "display_name", m.author.name),
+            content=m.content or "",
+            created_at=m.created_at.timestamp(),
+            is_bot=bool(m.author.bot),
+            reply_to_author_id=ref.author.id if isinstance(ref, discord.Message) else None,
+            mention_ids=tuple(u.id for u in m.mentions),
+        ))
+    lines.reverse()
+    if not lines or lines[-1].author_id != message.author.id:
+        return False
+    if presence.is_directed_exchange(lines, bot.user.id if bot.user else 0):
+        return False
+    level = presence.effective_level(ROAST_SETTINGS.level(guild.id), PRESENCE_MAX_LEVEL)
+    system = bell_persona.build_system_prompt(
+        presence.SYSTEM_PROMPT,
+        level,
+        author_opted_out=ROAST_SETTINGS.opted_out(guild.id, message.author.id),
+        user_text=message.content,
+    )
+    notes = MEMORY_STORE.prompt_block(guild.id, message.author.id)
+    if notes and not ROAST_SETTINGS.opted_out(guild.id, message.author.id):
+        system = f"{system}\n\n{notes}"
+    raw = await request_groq_completion(
+        presence.build_messages(lines, system),
+        max_tokens=180,
+        temperature=0.8,
+        model_override=PRESENCE_MODEL,
+        include_fallback_notice=False,
+        feature="presence",
+    )
+    wants, text = presence.parse_decision(raw)
+    text = presence.vet_reply(text) if wants else None
+    if not text:
+        return False
+    PRESENCE_GATE.record(guild.id, channel.id)
+    await message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    return True
+
+
+@bot.command(name="presence")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def presence_admin_command(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&presence on|off|status [#channel]: let Bell join chats on its own in a channel."""
+    action = (action or "status").strip().lower()
     target = channel or ctx.channel
-    await target.send(crush_guess.NOTICE)
-    crush_state.mark_notice_posted(ctx.guild.id)
-    await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
+    if action == "on":
+        ok = PRESENCE_STATE.set_channel(ctx.guild.id, target.id, True)
+        await ctx.send(
+            f"Presence is on in {target.mention}. I may jump in now and then (about {presence.HOURLY_CAP} times an hour at most). "
+            f"`/nopresence` opts you out, `{PREFIX}presence off` turns it off."
+            + ("" if ok else " (Saving failed, so it may not survive a restart.)")
+        )
+    elif action == "off":
+        PRESENCE_STATE.set_channel(ctx.guild.id, target.id, False)
+        await ctx.send(f"Presence is off in {target.mention}.")
+    else:
+        names = ", ".join(f"<#{c}>" for c in PRESENCE_STATE.channels(ctx.guild.id)) or "none"
+        await ctx.send(f"Presence channels: {names}. Use `{PREFIX}presence on|off [#channel]`.")
+
+
+@bot.hybrid_command(name="nopresence")
+@commands.guild_only()
+async def nopresence_command(ctx: commands.Context) -> None:
+    """Opt out: Bell never joins in on your messages unprompted."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Done. I'll stay out of your messages unless you talk to me.")
+
+
+@bot.hybrid_command(name="presenceme")
+@commands.guild_only()
+async def presenceme_command(ctx: commands.Context) -> None:
+    """Undo /nopresence."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("Fine, I may jump into your messages again.")
+
+
+MEMORY_STORE = bell_memory.MemoryStore(MEMORY_STATE_FILE)
+BIRTHDAY_STORE = bell_birthdays.BirthdayStore(BIRTHDAY_STATE_FILE)
+BIRTHDAY_UTC_OFFSET_MINUTES = int(os.getenv("BIRTHDAY_UTC_OFFSET_MINUTES", "330") or 330)
+VERDICT_COOLDOWN_SECONDS = 60.0
+VERDICT_LAST_USE: dict[int, float] = {}
+
+
+def birthday_today():
+    shifted = datetime.now(timezone.utc) + timedelta(minutes=BIRTHDAY_UTC_OFFSET_MINUTES)
+    return shifted.date()
+
+
+async def run_birthday_tick() -> None:
+    today = birthday_today()
+    for guild in bot.guilds:
+        channel_id = BIRTHDAY_STORE.channel(guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            continue
+        for index, user_id in enumerate(BIRTHDAY_STORE.due(guild.id, today)):
+            if guild.get_member(user_id) is None:
+                continue
+            try:
+                await channel.send(
+                    bell_birthdays.wish_for(user_id, user_id + today.year),
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+            except discord.HTTPException as error:
+                print(f"[BIRTHDAY SEND ERROR] guild={guild.id} error={error}")
+                continue
+            BIRTHDAY_STORE.mark_announced(guild.id, user_id, today.year)
+
+
+@bot.hybrid_command(name="remember")
+@commands.guild_only()
+async def remember_command(ctx: commands.Context, *, text: str = "") -> None:
+    """Tell Bell something about you to remember, like a team you support."""
+    _ok, message = MEMORY_STORE.add(ctx.guild.id, ctx.author.id, text)
+    await ctx.send(message, ephemeral=True) if ctx.interaction else await ctx.send(message)
+
+
+@bot.hybrid_command(name="whatdoyouknow")
+@commands.guild_only()
+async def whatdoyouknow_command(ctx: commands.Context) -> None:
+    """See everything Bell remembers about you (only you can see it)."""
+    text = MEMORY_STORE.render(ctx.guild.id, ctx.author.id)
+    if ctx.interaction:
+        await ctx.send(text, ephemeral=True)
+    else:
+        try:
+            await ctx.author.send(text)
+            await ctx.send("Sent you a DM.")
+        except discord.HTTPException:
+            await ctx.send("I can't DM you. Use the slash command `/whatdoyouknow` instead.")
+
+
+@bot.hybrid_command(name="forget")
+@commands.guild_only()
+async def forget_command(ctx: commands.Context, number: int) -> None:
+    """Remove one remembered note by its number."""
+    done = MEMORY_STORE.forget_one(ctx.guild.id, ctx.author.id, number)
+    text = "Gone." if done else "No note with that number."
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_command(name="forgetme")
+@commands.guild_only()
+async def forgetme_command(ctx: commands.Context) -> None:
+    """Make Bell forget everything you told it."""
+    count = MEMORY_STORE.forget_all(ctx.guild.id, ctx.author.id)
+    text = f"Wiped {count} note(s). Who are you again?"
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_group(name="birthday", invoke_without_command=True)
+@commands.guild_only()
+async def birthday_group(ctx: commands.Context) -> None:
+    """Birthdays: /birthday set <day month>, /birthday clear, /birthday list."""
+    mine = BIRTHDAY_STORE.get(ctx.guild.id, ctx.author.id)
+    when = f"{mine[0]} {bell_birthdays.calendar.month_name[mine[1]]}" if mine else "not set"
+    await ctx.send(f"Your birthday: {when}. Use `birthday set 14 mar`, `birthday clear` or `birthday list`.")
+
+
+@birthday_group.command(name="set")
+@commands.guild_only()
+async def birthday_set_command(ctx: commands.Context, *, when: str) -> None:
+    """Set your birthday, day first (e.g. 14 mar). No year needed."""
+    parsed = bell_birthdays.parse_day_month(when)
+    if parsed is None:
+        await ctx.send("I couldn't read that. Try `14 mar` or `14/03` (day first).")
+        return
+    BIRTHDAY_STORE.set_birthday(ctx.guild.id, ctx.author.id, *parsed)
+    await ctx.send(f"Saved: {parsed[0]} {bell_birthdays.calendar.month_name[parsed[1]]}.")
+
+
+@birthday_group.command(name="clear")
+@commands.guild_only()
+async def birthday_clear_command(ctx: commands.Context) -> None:
+    """Remove your birthday."""
+    await ctx.send("Removed." if BIRTHDAY_STORE.clear(ctx.guild.id, ctx.author.id) else "You had none saved.")
+
+
+@birthday_group.command(name="list")
+@commands.guild_only()
+async def birthday_list_command(ctx: commands.Context) -> None:
+    """Next few birthdays in this server."""
+    rows = BIRTHDAY_STORE.upcoming(ctx.guild.id, birthday_today())
+    if not rows:
+        await ctx.send("No birthdays saved yet.")
+        return
+    lines = [f"<@{u}>: {d} {bell_birthdays.calendar.month_name[m]}" for u, d, m in rows]
+    await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="birthdaychannel")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def birthday_channel_admin(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&birthdaychannel set [#channel] | off | status: where Bell announces birthdays."""
+    action = (action or "status").strip().lower()
+    if action == "set":
+        target = channel or ctx.channel
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, target.id)
+        await ctx.send(f"Birthday wishes will go to {target.mention}.")
+    elif action == "off":
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, None)
+        await ctx.send("Birthday wishes are off.")
+    else:
+        current = BIRTHDAY_STORE.channel(ctx.guild.id)
+        await ctx.send(f"Birthday channel: {f'<#{current}>' if current else 'none'}. Use `{PREFIX}birthdaychannel set|off`.")
+
+
+async def _collect_chat_lines(ctx: commands.Context, limit: int) -> list[bell_verdict.Line]:
+    lines: list[bell_verdict.Line] = []
+    async for m in ctx.channel.history(limit=limit, before=ctx.message if not ctx.interaction else None):
+        if m.author.bot or not m.content:
+            continue
+        if ROAST_SETTINGS.opted_out(ctx.guild.id, m.author.id) or PRESENCE_STATE.opted_out(ctx.guild.id, m.author.id):
+            continue
+        lines.append(bell_verdict.Line(getattr(m.author, "display_name", m.author.name), m.content))
+    lines.reverse()
+    return lines
+
+
+async def _run_verdict_like(ctx: commands.Context, mode: str, topic: str, limit: int) -> None:
+    now = time.monotonic()
+    if now - VERDICT_LAST_USE.get(ctx.channel.id, 0.0) < VERDICT_COOLDOWN_SECONDS:
+        await ctx.send("Give me a minute, I'm not a vending machine.")
+        return
+    VERDICT_LAST_USE[ctx.channel.id] = now
+    async with ctx.typing():
+        lines = await _collect_chat_lines(ctx, limit)
+        if len(lines) < 3:
+            await ctx.send("Not enough chat to go on.")
+            return
+        try:
+            raw = await request_groq_completion(
+                bell_verdict.build_messages(lines, mode, topic),
+                max_tokens=300,
+                temperature=0.7,
+                include_fallback_notice=False,
+                feature=mode,
+            )
+        except Exception as error:
+            print(f"[{mode.upper()} ERROR] {error}")
+            await ctx.send("My brain is rate limited. Try again later.")
+            return
+    text = bell_verdict.vet(raw)
+    await ctx.send(text or "I had a ruling but it was too spicy to send.", allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.hybrid_command(name="verdict")
+@commands.guild_only()
+async def verdict_command(ctx: commands.Context, *, topic: str = "") -> None:
+    """Bell rules on the recent argument in this channel (optionally on a topic)."""
+    await _run_verdict_like(ctx, "verdict", topic, 40)
+
+
+@bot.hybrid_command(name="recap", aliases=["tldr"])
+@commands.guild_only()
+async def recap_command(ctx: commands.Context) -> None:
+    """Catch-up of the last few messages in this channel."""
+    await _run_verdict_like(ctx, "recap", "", 80)
 
 
 def main() -> None:
@@ -23558,10 +23108,11 @@ def main() -> None:
     reload_bad_words()
     load_ai_mod_state()
     load_engagement_state()
-    load_aicrush_state()
+    load_crush_game_state()
     load_altfinder_state()
     load_socialintel_state()
     load_business_state()
+    load_agentic_state()
     bot.run(TOKEN)
 
 

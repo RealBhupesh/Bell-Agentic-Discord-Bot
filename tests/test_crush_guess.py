@@ -132,12 +132,155 @@ class GateStateTests(unittest.TestCase):
             self.assertTrue(s2.notice_posted(1))
             s2.set_opt_out(1, 5, False)
             self.assertFalse(cg.CrushState(p).opted_out(1, 5))
-            self.assertEqual(set(p.read_text() and __import__("json").loads(p.read_text())), {"opt_out", "notice"})
+            self.assertEqual(set(__import__("json").loads(p.read_text())), {"opt_out", "notice"})
 
     def test_corrupt_state_file(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "s.json"; p.write_text("{bad")
             self.assertFalse(cg.CrushState(p).notice_posted(1))
+
+
+DAY = 86400.0
+
+
+class BondTests(unittest.TestCase):
+    def test_mutual_beats_louder_one_sided(self):
+        msgs = []
+        i = 0
+        # Member 1 floods the target with mentions; the target never answers.
+        for k in range(6):
+            i += 1; msgs.append(m(i, 1, "hey", k * 1000, mentions=(T,)))
+        # Target and member 2 reply to each other.
+        for k in range(2):
+            i += 1; msgs.append(m(i, T, "hi", 50000 + k * 1000, reply=2))
+            i += 1; msgs.append(m(i, 2, "hello", 50000 + k * 1000 + 500, reply=T))
+        bonds = cg.analyze_bonds(msgs, T, set())
+        self.assertEqual(bonds[2].direction(), "mutual")
+        self.assertEqual(bonds[1].direction(), "incoming")
+        self.assertGreater(bonds[1].incoming + bonds[1].outgoing, 0)
+        ranked = cg.rank_bonds(bonds)
+        self.assertEqual(ranked.most_common(1)[0][0], 2)
+
+    def test_recent_chats_weigh_more(self):
+        old = [m(1, T, "a", 0, reply=1), m(2, 1, "b", 10, reply=T)]
+        new = [m(3, T, "c", 60 * DAY, reply=2), m(4, 2, "d", 60 * DAY + 10, reply=T)]
+        bonds = cg.analyze_bonds(old + new, T, set(), now=60 * DAY)
+        self.assertGreater(bonds[2].score, bonds[1].score * 4)
+        self.assertAlmostEqual(cg.recency_weight(0, 14 * DAY), 0.5)
+        self.assertEqual(cg.recency_weight(0, 10000 * DAY), 0.05)
+
+    def test_turns_and_quick_replies_only_within_a_channel(self):
+        # Same timestamps, different channels: not a conversation.
+        msgs = [m(1, T, "a", 0, ch=1), m(2, 5, "b", 5, ch=2)]
+        self.assertEqual(cg.analyze_bonds(msgs, T, set()), {})
+        msgs = [m(1, T, "a", 0, ch=1), m(2, 5, "b", 5, ch=1)]
+        bonds = cg.analyze_bonds(msgs, T, set())
+        self.assertEqual(bonds[5].quick_replies, 1)
+        self.assertEqual(bonds[5].direction(), "nearby")
+
+    def test_bots_and_opted_out_never_bonded(self):
+        msgs = [m(1, 1, "a", 0, bot=True, reply=T), m(2, T, "b", 5, reply=1),
+                m(3, 2, "c", 6, reply=T), m(4, T, "d", 7, mentions=(2,))]
+        bonds = cg.analyze_bonds(msgs, T, {2})
+        self.assertNotIn(1, bonds)
+        self.assertNotIn(2, bonds)
+
+    def test_history_neighbours_stay_in_their_channel(self):
+        # Member 9 posts in another channel right next to the target's message.
+        msgs = [m(1, T, "hello there", 100, ch=1), m(2, 5, "hey you", 110, ch=1),
+                m(3, 9, "unrelated chatter", 105, ch=2)]
+        counts = Counter({5: 3, 9: 1})
+        text, _, _ = cg.build_history_file(msgs, T, set(), counts, 10000)
+        self.assertIn("hey you", text)
+        self.assertNotIn("unrelated", text)
+
+    def test_meter(self):
+        self.assertEqual(cg.meter(1.0), "\u2588" * 10)
+        self.assertEqual(cg.meter(0.0), "\u2591" * 10)
+        self.assertEqual(cg.meter(0.5, width=4), "\u2588\u2588\u2591\u2591")
+        self.assertEqual(cg.meter(7.0, width=3), "\u2588" * 3)
+
+
+class ResultTests(unittest.TestCase):
+    def build(self, mj):
+        counts = Counter({1: 8, 2: 4})
+        bonds = {1: cg.Bond(outgoing=3, incoming=3), 2: cg.Bond(incoming=4)}
+        return cg.build_result(
+            target_name="Sam", counts=counts, names={1: "Member A", 2: "Member B"},
+            display={1: "Ann", 2: "Bo"}, model_json=mj, target_gender="male",
+            gender_of=lambda u: "female", lines_used=30, bonds=bonds,
+        )
+
+    def test_partners_carry_meter_and_direction(self):
+        r = self.build({})
+        self.assertEqual(r.partners[0], ("Ann", 8, 1.0, "mutual"))
+        self.assertEqual(r.partners[1][2], 0.5)
+        self.assertEqual(r.partners[1][3], "they reach out to Sam more")
+        self.assertIsNone(r.guess_name)
+
+    def test_confidence_given_as_percent_is_clamped(self):
+        self.assertAlmostEqual(cg.parse_confidence(80), 0.8)
+        self.assertAlmostEqual(cg.parse_confidence("65%"), 0.65)
+        self.assertAlmostEqual(cg.parse_confidence("0.7"), 0.7)
+        self.assertEqual(cg.parse_confidence(5000), 1.0)
+        self.assertEqual(cg.parse_confidence(-3), 0.0)
+        self.assertEqual(cg.parse_confidence(None), 0.0)
+        r = self.build({"guess": "member a", "confidence": 90})
+        self.assertEqual(r.guess_name, "Ann")
+        self.assertIn("90% sure", r.text())
+
+    def test_model_pseudonyms_are_shown_as_names(self):
+        r = self.build({"chemistry": "Target and Member A banter; Member B lurks", "vibe_tags": ["Member A fan"],
+                        "guess": "Member A", "confidence": 0.9})
+        self.assertEqual(r.chemistry, "Sam and Ann banter; Bo lurks")
+        self.assertEqual(r.vibe_tags, ["Ann fan"])
+        self.assertEqual(cg.unmask("Member AB", {1: "Member A"}, {1: "Ann"}, "Sam"), "Member AB")
+
+    def test_prompt_includes_bond_stats_without_ids(self):
+        bonds = {12345: cg.Bond(outgoing=3, incoming=1.5, turns=2, quick_replies=1)}
+        msgs = cg.build_messages("Target: hi", Counter({12345: 4}), {12345: "Member A", T: "Target"}, bonds)
+        user = msgs[1]["content"]
+        self.assertIn("Member A: target reaches out 3.0, reaches back 1.5", user)
+        self.assertNotIn("12345", user)
+
+
+class GateCacheStateTests(unittest.TestCase):
+    def test_refund_returns_daily_slot_but_keeps_cooldown(self):
+        t = [0.0]
+        g = cg.RateGate(daily_cap=1, cooldown=60, now=lambda: t[0], today=lambda: "d1")
+        g.record(1, 1)
+        g.refund(1)
+        self.assertIn("Slow down", g.check(1, 1))
+        self.assertIsNone(g.check(1, 2))
+        g.refund(1); g.refund(1)  # never goes negative
+        g.record(1, 2)
+        self.assertIn("budget", g.check(1, 3))
+
+    def test_result_cache_expires_and_clears_per_guild(self):
+        t = [0.0]
+        c = cg.ResultCache(ttl=100, now=lambda: t[0])
+        r = cg.CrushResult(target_name="Sam", lines_used=10, partners=[])
+        c.put(1, 5, r); c.put(2, 5, r)
+        self.assertIs(c.get(1, 5), r)
+        c.clear_guild(1)
+        self.assertIsNone(c.get(1, 5))
+        self.assertIs(c.get(2, 5), r)
+        t[0] = 101
+        self.assertIsNone(c.get(2, 5))
+
+    def test_on_off_survives_restart_and_old_files_stay_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.json"
+            s = cg.CrushState(p)
+            self.assertFalse(s.enabled(1))
+            s.mark_notice_posted(1)
+            self.assertTrue(s.enabled(1))  # files from before on/off existed stay on
+            s.set_enabled(1, False)
+            self.assertFalse(cg.CrushState(p).enabled(1))
+            self.assertTrue(cg.CrushState(p).notice_posted(1))
+            s.set_enabled(1, True)
+            self.assertTrue(cg.CrushState(p).enabled(1))
+            self.assertNotIn("disabled", __import__("json").loads(p.read_text()))
 
 
 class WiringTests(unittest.TestCase):
