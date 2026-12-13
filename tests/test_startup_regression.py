@@ -31,6 +31,13 @@ for cmd in bot.bot.commands:
 assert not dupes, f"duplicate command names/aliases: {{dupes}}"
 slash = len(bot.bot.tree.get_commands())
 assert slash <= 100 - {SLASH_HEADROOM}, f"{{slash}} slash commands leaves too little headroom under 100"
+# "bell kick @x" must never run from chat; everyday commands must.
+for name in ("kick", "ban", "warn", "mute", "clear", "lock", "crushguess", "wipe"):
+    cmd = bot.bot.all_commands[name]
+    assert bot.is_natural_command_blocked(cmd, name, name), f"{{name}} runs from natural language"
+for name in ("avatar", "crush", "motivate", "userinfo", "setgender"):
+    cmd = bot.bot.all_commands[name]
+    assert not bot.is_natural_command_blocked(cmd, name, name), f"{{name}} is blocked from natural language"
 print(f"ok: {{len(list(bot.bot.commands))}} commands, {{slash}} slash")
 """
 

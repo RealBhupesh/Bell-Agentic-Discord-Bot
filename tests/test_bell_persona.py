@@ -12,11 +12,17 @@ BASE = "You are a helpful Discord assistant."
 
 
 class PromptTests(unittest.TestCase):
-    def test_default_is_roast_with_all_four_traits_and_limits(self):
+    def test_default_is_friendly_and_motivating_with_limits(self):
+        self.assertEqual(bp.DEFAULT_LEVEL, "light")
         prompt = bp.build_system_prompt(BASE, bp.DEFAULT_LEVEL, user_text="hi")
-        for word in ("rude", "sarcastic", "funny", "savage", "Hard limits"):
+        for word in ("fun", "witty", "warm", "motivating", "Hard limits"):
             self.assertIn(word, prompt)
-        self.assertIn("savage: sharp", prompt)
+        self.assertNotIn("savage", prompt)
+
+    def test_roast_level_is_still_savage(self):
+        prompt = bp.build_system_prompt(BASE, "roast", user_text="hi")
+        for word in ("sarcastic", "savage", "zero patience", "Hard limits"):
+            self.assertIn(word, prompt)
 
     def test_light_is_milder_than_roast(self):
         light = bp.build_system_prompt(BASE, "light", user_text="hi")
@@ -43,7 +49,9 @@ class PromptTests(unittest.TestCase):
 
     def test_unknown_level_falls_back_to_default(self):
         self.assertIsNone(bp.normalize_level("nuclear"))
-        self.assertIn("savage", bp.build_system_prompt(BASE, "nuclear", user_text="hi"))
+        prompt = bp.build_system_prompt(BASE, "nuclear", user_text="hi")
+        self.assertIn("mild", prompt)
+        self.assertNotIn("zero patience", prompt)
 
 
 class FilterTests(unittest.TestCase):
@@ -84,13 +92,13 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "data" / "roast.json"
             settings = bp.RoastSettings(path)
-            self.assertEqual(settings.level(1), "roast")
-            self.assertTrue(settings.set_level(1, "light"))
+            self.assertEqual(settings.level(1), "light")
+            self.assertTrue(settings.set_level(1, "roast"))
             self.assertFalse(settings.set_level(1, "nuclear"))
             self.assertTrue(settings.set_opt_out(1, 42, True))
             reloaded = bp.RoastSettings(path)
-            self.assertEqual(reloaded.level(1), "light")
-            self.assertEqual(reloaded.level(2), "roast")
+            self.assertEqual(reloaded.level(1), "roast")
+            self.assertEqual(reloaded.level(2), "light")
             self.assertTrue(reloaded.opted_out(1, 42))
             self.assertFalse(reloaded.opted_out(2, 42))
             self.assertEqual(reloaded.count_opted_out(1, [42, 43]), 1)
@@ -102,7 +110,7 @@ class SettingsTests(unittest.TestCase):
             path = Path(tmp) / "roast.json"
             path.write_text("{not json", encoding="utf-8")
             settings = bp.RoastSettings(path)
-            self.assertEqual(settings.level(1), "roast")
+            self.assertEqual(settings.level(1), "light")
             self.assertFalse(settings.opted_out(1, 1))
 
 

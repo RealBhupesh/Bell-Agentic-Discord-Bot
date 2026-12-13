@@ -44,9 +44,16 @@ class WiringTests(unittest.TestCase):
     def system(self, index=0):
         return self.calls[index][0]["content"]
 
-    def test_default_reply_uses_the_savage_persona(self):
+    def test_default_reply_uses_the_friendly_persona(self):
+        self.replies = ["Recursion: a function that calls itself. You've got this!"]
+        self.assertEqual(self.run_reply(), "Recursion: a function that calls itself. You've got this!")
+        self.assertIn("motivating", self.system())
+        self.assertNotIn("savage", self.system())
+
+    def test_roast_level_uses_the_savage_persona(self):
+        bot.ROAST_SETTINGS.set_level(1, "roast")
         self.replies = ["Recursion: see recursion. Anything else, genius?"]
-        self.assertEqual(self.run_reply(), "Recursion: see recursion. Anything else, genius?")
+        self.run_reply()
         self.assertIn("savage", self.system())
 
     def test_flagged_reply_gets_one_milder_retry(self):

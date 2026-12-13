@@ -23,6 +23,7 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+import bell_intents
 import bell_persona
 import message_wipe
 
@@ -9680,6 +9681,171 @@ def _normalize_addressed_command_text(text: str) -> tuple[str, str]:
     return cleaned_head, rebuilt
 
 
+def is_natural_command_blocked(command: commands.Command, name: str, root: str) -> bool:
+    """Moderation and admin commands never run from "bell ..." chat, only as real commands."""
+    if name in NATURAL_COMMAND_BLOCKLIST or root in NATURAL_COMMAND_BLOCKLIST:
+        return True
+    return _capability_mod_only_from_command(command, name) or _capability_mod_only_from_command(command, root)
+
+
+async def _replied_member(message: discord.Message) -> discord.Member | None:
+    ref = message.reference
+    if ref is None or ref.message_id is None or message.guild is None:
+        return None
+    replied = ref.resolved if isinstance(ref.resolved, discord.Message) else None
+    if replied is None:
+        try:
+            replied = await message.channel.fetch_message(ref.message_id)
+        except discord.HTTPException:
+            return None
+    author = replied.author
+    if isinstance(author, discord.Member):
+        return author
+    return message.guild.get_member(author.id)
+
+
+async def resolve_intent_target(message: discord.Message, target: str) -> discord.Member | None:
+    """Turn an intent's target hint (self, bot, mention, reply, name:x) into a member."""
+    guild = message.guild
+    if guild is None:
+        return None
+    if target == "self":
+        return message.author if isinstance(message.author, discord.Member) else None
+    if target == "bot":
+        return guild.me
+    if target == "mention":
+        for user in message.mentions:
+            if bot.user is not None and user.id == bot.user.id:
+                continue
+            member = user if isinstance(user, discord.Member) else guild.get_member(user.id)
+            if member is not None:
+                return member
+        return None
+    if target == "reply":
+        return await _replied_member(message)
+    if target.startswith("name:"):
+        query = target[5:]
+        members = [
+            (m.id, [m.display_name, m.name, getattr(m, "global_name", None) or ""])
+            for m in guild.members
+            if not m.bot
+        ]
+        member_id = bell_intents.match_member_name(query, members)
+        if member_id is None and " " in query:
+            member_id = bell_intents.match_member_name(query.split()[0], members)
+        return guild.get_member(member_id) if member_id else None
+    return None
+
+
+async def invoke_command_line(message: discord.Message, line: str) -> bool:
+    """Run `line` as if the author had typed it with the prefix."""
+    proxy = copy.copy(message)
+    proxy.content = f"{PREFIX}{line}"
+    ctx = await bot.get_context(proxy)
+    if ctx.command is None:
+        return False
+    await bot.invoke(ctx)
+    return True
+
+
+async def build_motivation(target: discord.Member, focus: str = "") -> str:
+    """A short pep talk from the AI, or an offline line when the AI is unavailable."""
+    if bell_persona.is_crisis(focus):
+        return (
+            f"{target.display_name}, I'm really glad you said something. You matter, and you don't "
+            "have to carry this alone. Please talk to someone you trust right now, or call a local "
+            "helpline (in India: Tele-MANAS 14416). I'm rooting for you."
+        )
+    focus_text = f"They want a boost for: {focus}. " if focus else ""
+    system = bell_intents.MOTIVATION_PROMPT.format(name=target.display_name, focus=focus_text)
+    try:
+        text = await request_ai_completion(
+            [{"role": "system", "content": system}, {"role": "user", "content": focus or "Motivate me."}],
+            max_tokens=160,
+            temperature=0.9,
+            policy_key="motivate",
+            include_fallback_notice=False,
+        )
+        text = (text or "").strip()
+        ok, _reason = bell_persona.check_reply(text)
+        if text and ok:
+            return text[:900]
+    except Exception as error:
+        print(f"[MOTIVATE] AI unavailable: {error}")
+    return bell_intents.motivation_fallback(random.randrange(1_000_000))
+
+
+async def send_motivation(
+    destination: discord.abc.Messageable, author: discord.Member, target: discord.Member, focus: str = ""
+) -> None:
+    text = await build_motivation(target, focus)
+    embed = discord.Embed(
+        title=f"💪 Pep talk for {target.display_name}",
+        description=text,
+        color=discord.Color.gold(),
+    )
+    if target.id != author.id:
+        embed.set_footer(text=f"Sent with love by {author.display_name}")
+    content = target.mention if target.id != author.id else None
+    await destination.send(
+        content=content,
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions(users=[target], everyone=False, roles=False),
+    )
+
+
+async def handle_natural_intent(message: discord.Message, addressed_text: str) -> bool:
+    """Everyday phrasing such as "bell show her pfp" or "bell who is my crush"."""
+    intent = bell_intents.parse(addressed_text)
+    if intent is None or message.guild is None or not isinstance(message.author, discord.Member):
+        return False
+    guild = message.guild
+    author = message.author
+
+    if intent.name == "setgender":
+        ok = crush_state.set_gender(guild.id, author.id, intent.arg)
+        crush_cache.clear_guild(guild.id)
+        note = "" if ok else " (Saving failed, so it may not survive a restart.)"
+        await message.reply(
+            f"Noted, you're **{intent.arg}** for the crush finder. Change it with `/setgender`.{note}",
+            mention_author=False,
+        )
+        return True
+    if intent.name == "serverinfo":
+        return await invoke_command_line(message, "serverinfo")
+
+    member = await resolve_intent_target(message, intent.target)
+    if member is None:
+        if intent.name == "userinfo":
+            return False  # "who is the best player?" is a chat question, not a lookup
+        if intent.target.startswith("name:"):
+            await message.reply(
+                f"I couldn't find a member called **{intent.target[5:]}**. Mention them or reply to their message.",
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            await message.reply(
+                "Whose? Reply to their message or mention them, like `bell show @name's pfp`.",
+                mention_author=False,
+            )
+        return True
+
+    if intent.name == "motivate":
+        if not await enforce_fun_rate_limit_message(message):
+            return True
+        async with message.channel.typing():
+            await send_motivation(message.channel, author, member, bell_intents.motivation_focus(addressed_text))
+        return True
+    if intent.name == "crush" and member.bot:
+        await message.reply("Bots don't have crushes. Well, I don't. Probably.", mention_author=False)
+        return True
+
+    command_name = {"avatar": "avatar", "crush": "crush", "userinfo": "userinfo"}[intent.name]
+    line = command_name if member.id == author.id else f"{command_name} {member.id}"
+    return await invoke_command_line(message, line)
+
+
 async def try_invoke_addressed_command(message: discord.Message, addressed_text: str) -> bool:
     command_name, normalized_text = _normalize_addressed_command_text(addressed_text)
     if not command_name or not normalized_text:
@@ -9691,10 +9857,9 @@ async def try_invoke_addressed_command(message: discord.Message, addressed_text:
 
     canonical = str(getattr(command, "name", command_name)).strip().lower()
     root = str(getattr(command, "qualified_name", canonical)).split()[0].strip().lower()
-    if canonical in NATURAL_COMMAND_BLOCKLIST or root in NATURAL_COMMAND_BLOCKLIST:
+    if is_natural_command_blocked(command, canonical, root):
         await message.channel.send(
-            f"For safety, natural-language command mode does not allow `{canonical}`. "
-            f"Use `{PREFIX}{canonical}` explicitly."
+            f"I don't run moderation commands from chat. Use `{PREFIX}{canonical}` explicitly."
         )
         return True
 
@@ -9706,10 +9871,9 @@ async def try_invoke_addressed_command(message: discord.Message, addressed_text:
 
     invoked_name = str(getattr(ctx.command, "name", "")).strip().lower()
     invoked_root = str(getattr(ctx.command, "qualified_name", invoked_name)).split()[0].strip().lower()
-    if invoked_name in NATURAL_COMMAND_BLOCKLIST or invoked_root in NATURAL_COMMAND_BLOCKLIST:
+    if is_natural_command_blocked(ctx.command, invoked_name, invoked_root):
         await message.channel.send(
-            f"For safety, natural-language command mode does not allow `{invoked_name}`. "
-            f"Use `{PREFIX}{invoked_name}` explicitly."
+            f"I don't run moderation commands from chat. Use `{PREFIX}{invoked_name}` explicitly."
         )
         return True
 
@@ -9743,6 +9907,11 @@ async def handle_conversational_request(message: discord.Message) -> bool:
         return True
 
     if addressed_text:
+        try:
+            if await handle_natural_intent(message, addressed_text):
+                return True
+        except Exception as error:
+            print(f"[NATURAL INTENT ERROR] {error}")
         try:
             if await try_invoke_addressed_command(message, addressed_text):
                 return True
@@ -12411,42 +12580,19 @@ async def _ai_mod_apply_override_action(
 async def help_command(ctx: commands.Context) -> None:
     text = (
         f"**Prefix:** `{PREFIX}`\n"
-        "**Moderation Commands**\n"
-        f"`{PREFIX}pb` - Delete bot/webhook messages from the most recent 20 messages in this channel.\n"
-        f"`{PREFIX}pba` - Delete all bot/webhook messages from this channel.\n"
-        f"`{PREFIX}clear <amount>` - Delete recent messages.\n"
-        f"`{PREFIX}bulkdelete <#channel> <amount>` - Bulk delete from a specific channel.\n"
-        f"`{PREFIX}wipe <@user|id> [amount|all] [filters]` - Delete one user's messages server-wide with filters. See `{PREFIX}wipehelp`.\n"
-        f"`{PREFIX}wipeme [amount|all] [filters]` - Wipe your own messages (when `{PREFIX}selfwipe on`). `{PREFIX}wipestop` stops a wipe.\n"
-        f"`{PREFIX}kick <@member> [reason]`\n"
-        f"`{PREFIX}ban <@member> [reason]`\n"
-        f"`{PREFIX}unban <user_id> [reason]`\n"
-        f"`{PREFIX}mute <@member> <minutes> [reason]` - Timeout a member.\n"
-        f"`{PREFIX}unmute <@member> [reason]`\n"
-        f"`{PREFIX}lock [reason]` / `{PREFIX}unlock [reason]`\n"
-        f"`{PREFIX}slowmode <seconds>` - `0` disables.\n"
-        f"`{PREFIX}warn <@member> <reason>`\n"
-        f"`{PREFIX}warnings <@member>`\n"
-        f"`{PREFIX}clearwarns <@member>`\n"
-        f"`{PREFIX}setmodlog [#channel]` - Set mod-log channel (defaults to current channel).\n"
-        f"`{PREFIX}clearmodlog` - Disable mod-log for this server.\n"
-        f"`{PREFIX}welcomeconcierge <on|off|status>` - Control AI welcome onboarding DMs.\n"
-        f"`{PREFIX}setintrochannel [#channel]` / `{PREFIX}clearintrochannel`\n"
-        f"`{PREFIX}automod <on|off|toggle|status>` - Enable or disable AutoMod in this server.\n"
-        f"`{PREFIX}aiguard <on|off|status>`, `{PREFIX}aiguard layer <0-5>`\n"
-        f"`{PREFIX}aiguard report <#channel|clear|status>` - Layer 1 periodic report destination.\n"
-        f"`{PREFIX}aimodmode <shadow|enforce>` - AI guard rollout mode.\n"
-        f"`{PREFIX}modqueue [open|mine|stats]`, `{PREFIX}case <case_id>`\n"
-        f"`{PREFIX}override <case_id> <none|warn|timeout|ban>`, `{PREFIX}appeal <case_id> <reason>`\n"
-        f"`{PREFIX}funmode <spicy|balanced|wholesome|status>`\n"
-        f"`{PREFIX}engagementlimits <on|off|status>`\n"
-        f"`{PREFIX}escalation <on|off|status>` - AutoMod warn/timeout ladder.\n"
-        f"`{PREFIX}modguard <on|off|status>` - Heat-based temporary slowmode protection.\n"
-        f"`{PREFIX}engagementhub <#channel|status|clear>`\n"
-        f"`{PREFIX}autoloops <on|off|status>` - Daily icebreaker/challenge and recap loops.\n"
-        f"`{PREFIX}engagementtz <IANA timezone>` - Example: `Asia/Kolkata`.\n"
-        f"`{PREFIX}reloadbadwords` - Reload `data/bad_words.txt`.\n"
-        f"`{PREFIX}say <message>` - Moderator echo command (deletes your command message).\n"
+        "**Just talk to Bell** (start with `bell` or mention it)\n"
+        "`bell show her pfp` (as a reply) / `bell show riya's avatar` / `bell show your pfp`\n"
+        "`bell who is my crush` / `bell crush her` / `bell who does @name like`\n"
+        "`bell I'm a girl` / `bell I'm a boy` - set your gender for the crush finder\n"
+        "`bell motivate me for my exam` / `bell motivate @friend`\n"
+        "`bell who is @name` / `bell server info`\n"
+        "Moderation commands never run from chat; use the real command.\n"
+        "\n"
+        "**Crush & Motivation**\n"
+        "`/crush [@member]` - Who they talk to most, and their likely crush with a crush score.\n"
+        "`/setgender male|female|clear` - Your gender for /crush (otherwise your gender roles are used).\n"
+        "`/nocrush` / `/crushme` - Opt out of (or back into) /crush.\n"
+        "`/motivate [@member] [about]` - A short pep talk.\n"
         "\n"
         "**Confessions** (slash commands only)\n"
         "`/confess` - Private form for a moderator-reviewed anonymous confession.\n"
@@ -12475,7 +12621,7 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}serverinsights [hours]` - Mod-only engagement insights across channels.\n"
         f"`{PREFIX}psych [start|stop|reset|status] [message]` - Listen-first psych mode (replies after pause, asks before advice).\n"
         f"`{PREFIX}roast <@user> [soft|friendly|brutal]` - Personal roast from server-wide chat patterns.\n"
-        f"`{PREFIX}serverlore`, `{PREFIX}crush @user` (playful AI guess from chat history, admin-enabled; `{PREFIX}nocrush` opts out), `{PREFIX}analyze <@user>`\n"
+        f"`{PREFIX}serverlore`, `{PREFIX}analyze <@user>`\n"
         f"`{PREFIX}exclude` / `{PREFIX}include` - Opt out of (or back into) fun features. `{PREFIX}wipefun` - Delete your stored fun data.\n"
         f"`{PREFIX}lie_detector <@user> <message>`, `{PREFIX}futureme`\n"
         f"`{PREFIX}rizzcoach [smooth|funny|mysterious] <message>`\n"
@@ -12492,6 +12638,44 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}play <youtube/spotify link or search>`\n"
         f"`{PREFIX}skip`, `{PREFIX}pause`, `{PREFIX}resume`, `{PREFIX}stop`\n"
         f"`{PREFIX}queue`, `{PREFIX}nowplaying`\n"
+        "\n"
+        "**Moderation Commands**\n"
+        f"`{PREFIX}pb` - Delete bot/webhook messages from the most recent 20 messages in this channel.\n"
+        f"`{PREFIX}pba` - Delete all bot/webhook messages from this channel.\n"
+        f"`{PREFIX}clear <amount>` - Delete recent messages.\n"
+        f"`{PREFIX}bulkdelete <#channel> <amount>` - Bulk delete from a specific channel.\n"
+        f"`{PREFIX}wipe <@user|id> [amount|all] [filters]` - Delete one user's messages server-wide with filters. See `{PREFIX}wipehelp`.\n"
+        f"`{PREFIX}wipeme [amount|all] [filters]` - Wipe your own messages (when `{PREFIX}selfwipe on`). `{PREFIX}wipestop` stops a wipe.\n"
+        f"`{PREFIX}kick <@member> [reason]`\n"
+        f"`{PREFIX}ban <@member> [reason]`\n"
+        f"`{PREFIX}unban <user_id> [reason]`\n"
+        f"`{PREFIX}mute <@member> <minutes> [reason]` - Timeout a member.\n"
+        f"`{PREFIX}unmute <@member> [reason]`\n"
+        f"`{PREFIX}lock [reason]` / `{PREFIX}unlock [reason]`\n"
+        f"`{PREFIX}slowmode <seconds>` - `0` disables.\n"
+        f"`{PREFIX}warn <@member> <reason>`\n"
+        f"`{PREFIX}warnings <@member>`\n"
+        f"`{PREFIX}clearwarns <@member>`\n"
+        f"`{PREFIX}setmodlog [#channel]` - Set mod-log channel (defaults to current channel).\n"
+        f"`{PREFIX}clearmodlog` - Disable mod-log for this server.\n"
+        f"`{PREFIX}welcomeconcierge <on|off|status>` - Control AI welcome onboarding DMs.\n"
+        f"`{PREFIX}setintrochannel [#channel]` / `{PREFIX}clearintrochannel`\n"
+        f"`{PREFIX}automod <on|off|toggle|status>` - Enable or disable AutoMod in this server.\n"
+        f"`{PREFIX}aiguard <on|off|status>`, `{PREFIX}aiguard layer <0-5>`\n"
+        f"`{PREFIX}aiguard report <#channel|clear|status>` - Layer 1 periodic report destination.\n"
+        f"`{PREFIX}aimodmode <shadow|enforce>` - AI guard rollout mode.\n"
+        f"`{PREFIX}modqueue [open|mine|stats]`, `{PREFIX}case <case_id>`\n"
+        f"`{PREFIX}override <case_id> <none|warn|timeout|ban>`, `{PREFIX}appeal <case_id> <reason>`\n"
+        f"`{PREFIX}funmode <spicy|balanced|wholesome|status>`\n"
+        f"`{PREFIX}escalation <on|off|status>` - AutoMod warn/timeout ladder.\n"
+        f"`{PREFIX}modguard <on|off|status>` - Heat-based temporary slowmode protection.\n"
+        f"`{PREFIX}engagementhub <#channel|status|clear>`\n"
+        f"`{PREFIX}autoloops <on|off|status>` - Daily icebreaker/challenge and recap loops.\n"
+        f"`{PREFIX}engagementtz <IANA timezone>` - Example: `Asia/Kolkata`.\n"
+        f"`{PREFIX}reloadbadwords` - Reload `data/bad_words.txt`.\n"
+        f"`{PREFIX}say <message>` - Moderator echo command (deletes your command message).\n"
+        "\n"
+        f"`{PREFIX}crushguess <on|off|status>` - Switch /crush on or off for this server (on by default).\n"
     )
     await send_chunked(ctx, text)
 
@@ -16320,7 +16504,7 @@ async def _before_agentic_tick_loop() -> None:
 
 def _agentic_status_lines(guild: discord.Guild) -> list[str]:
     config = get_guild_agentic_config(guild.id)
-    esc, ndg = config.escalation, config.nudges
+    esc = config.escalation
     lines = [
         f"Scheduled tasks: `{'on' if config.scheduled_enabled else 'off'}`",
     ]
@@ -16334,11 +16518,6 @@ def _agentic_status_lines(guild: discord.Guild) -> list[str]:
         f"Escalation proposals: `{'on' if esc.enabled else 'off'}` (threshold {esc.threshold} in "
         f"{esc.window_hours:g}h, channel {f'<#{esc.mod_channel_id}>' if esc.mod_channel_id else 'mod-log'})"
     )
-    lines.append(
-        f"Engagement nudges: `{'on' if ndg.enabled else 'off'}` (sent today "
-        f"{AGENTIC_NUDGES.sent_today(guild.id)}/{ndg.server_daily_cap}, opted in "
-        f"{len(AGENTIC_NUDGES.opted_in(guild.id))})"
-    )
     return lines
 
 
@@ -16349,7 +16528,6 @@ AGENTIC_USAGE = (
     f"`{PREFIX}agentic task enable|disable|remove <name>`\n"
     f"`{PREFIX}agentic task cap <name> <calls per day>`\n"
     f"`{PREFIX}agentic escalation on|off [threshold] [#mod-channel]`\n"
-    f"`{PREFIX}agentic nudges on|off [#channel] [server daily cap]`\n"
     "New tasks start disabled. Schedules are evaluated in UTC."
 )
 
@@ -16372,7 +16550,11 @@ async def agentic_command(ctx: commands.Context, *, args: str | None = None) -> 
     def toggle(word: str) -> bool | None:
         return {"on": True, "off": False}.get(word.lower())
 
-    if sub in {"scheduled", "escalation", "nudges"} and len(words) >= 2 and toggle(words[1]) is not None:
+    if sub == "nudges":
+        await ctx.send("Engagement nudges were retired along with XP, streaks and quests.")
+        return
+
+    if sub in {"scheduled", "escalation"} and len(words) >= 2 and toggle(words[1]) is not None:
         key = "scheduled_tasks" if sub == "scheduled" else sub
         section = block.setdefault(key, {})
         section["enabled"] = toggle(words[1])
@@ -16382,11 +16564,6 @@ async def agentic_command(ctx: commands.Context, *, args: str | None = None) -> 
                 section["threshold"] = max(1, min(100, numbers[0]))
             if channel_ids:
                 section["mod_channel_id"] = channel_ids[0]
-        if sub == "nudges":
-            if numbers:
-                section["server_daily_cap"] = max(0, min(agentic_automation.MAX_NUDGE_SERVER_DAILY_CAP, numbers[0]))
-            if channel_ids:
-                section["channel_id"] = channel_ids[0]
         save_mod_config(config)
         await ctx.send(f"Agentic `{sub}` is now `{words[1].lower()}`.")
         return
@@ -16700,6 +16877,16 @@ async def crushme_command(ctx: commands.Context) -> None:
     """Rejoin /crush after /nocrush."""
     ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, False)
     await ctx.send("You're back in /crush." if ok else "Done for now, but saving failed.")
+
+
+@bot.hybrid_command(name="motivate")
+@commands.guild_only()
+async def motivate_command(ctx: commands.Context, member: discord.Member | None = None, *, about: str = "") -> None:
+    """Get a pep talk from Bell, for you or someone else (optionally about something)."""
+    target = member or ctx.author
+    if ctx.interaction:
+        await ctx.defer()
+    await send_motivation(ctx, ctx.author, target, about.strip())
 
 
 @bot.hybrid_command(name="setgender")
