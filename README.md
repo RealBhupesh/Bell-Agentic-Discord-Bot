@@ -1,21 +1,23 @@
 # Bell
 
-Bell is a consent-first Discord community bot with agentic AI. It moderates, runs engagement and an
-in-server economy, hosts a few opt-out-able fun games, and includes a tool-using AI agent. Anything
-that acts on its own is **off by default** and has to be switched on per server by a moderator.
+Bell is a fun, motivating AI friend for Discord. Talk to it in plain words: start a message with
+"bell" (or mention it) and say what you want, such as `bell show her pfp`, `bell who is my crush`,
+`bell motivate me for my exam` or `bell I'm a girl`. It also moderates, plays music and includes a
+tool-using AI agent. Anything that acts on its own is **off by default** and has to be switched on
+per server by a moderator.
 
-"Consent-first" means:
+Ground rules:
 
-- Members can opt out of every member-targeted fun feature with `&exclude`, and delete their stored
+- Talking to Bell in natural language only ever runs everyday commands. Moderation and admin
+  commands (kick, ban, warn, mute, clear, ...) never run from chat; they need the real `&command`.
+- Members can opt out of member-targeted fun features with `&exclude`, and delete their stored
   fun-feature data with `&wipefun`.
-- The `&crushmeter` game only uses what the player deliberately types into it. It never reads
-  message history, DMs, or anyone else's messages.
-- `/crush @member` *does* read recent server chat (never DMs), so it is off until a moderator runs
-  `&crushguess on`, and anyone can opt out for good with `/nocrush`. See [/crush](#crush-who-does-someone-talk-to-most).
+- `/crush` reads recent server chat (never DMs). It is on by default, posts a one-time notice the first
+  time it is used, anyone can opt out for good with `/nocrush`, and admins can switch it off with
+  `&crushguess off`. See [/crush](#crush-who-is-someones-crush).
 - The agent can *read* a few things, but any action with consequences (warn, timeout, lock a
   channel, post a message) becomes a Confirm / Cancel card that a moderator has to click.
-- Automation (scheduled agent tasks, escalation proposals, engagement nudges) is off until a server
-  turns it on, and member nudges also need each member's own `&nudges on`.
+- Automation (scheduled agent tasks, escalation proposals) is off until a server turns it on.
 
 > **Status: hobby / pre-production.** None of this has been proven in production. The test suite
 > covers the logic with fakes; see [What has and hasn't been tested](#what-has-and-hasnt-been-tested).
@@ -30,15 +32,45 @@ Further docs:
 - [.env.example](.env.example): every supported environment variable, with a comment and a safe
   default.
 
-## Bell's voice (rude, sarcastic, funny, savage)
+## Talk to Bell in plain words
 
-Bell's chat replies (mention chat and `&ai` / `&ask`) have a personality: blunt, deadpan, one joke per reply, and savage about your takes and choices. Summaries, moderation and Psych Support keep their neutral prompts.
+Start a message with `bell` (or @mention Bell). Bell works out what you mean:
+
+| You say | Bell does |
+| --- | --- |
+| `bell show her pfp` / `bell show his photo` (as a reply) | shows the replied-to person's avatar |
+| `bell show riya's avatar` / `bell show @riya pfp` | shows that member's avatar (names are matched fuzzily) |
+| `bell my avatar` / `bell show your pfp` | your avatar / Bell's own avatar |
+| `bell who is my crush` / `bell crush her` / `bell who does @aman like` | runs `/crush` for that person |
+| `bell I'm a girl` / `bell I am a boy` | sets your gender for `/crush` (same as `/setgender`) |
+| `bell motivate me` / `bell motivate me for my exam` / `bell motivate @friend` | a short pep talk |
+| `bell who is @aman` | user info |
+| `bell server info` | server info |
+
+If Bell can't tell whose avatar you mean, it asks you to reply to their message or mention them.
+Any other `bell <command> ...` still runs that command, unless it is a moderation or admin command.
+The parser is `bell_intents.py` (pure, unit-tested in `tests/test_bell_intents.py`).
+
+## Motivation
+
+`/motivate [@member] [about]` (or `bell motivate me ...`) sends a short, upbeat pep talk, optionally
+about something ("for my exam tomorrow"). It uses the AI when it can and falls back to a built-in
+line when the AI is unavailable or over budget. If the text reads as distress, Bell skips the pep talk
+and gently points to someone you trust or a helpline.
+
+## Bell's voice (fun, warm, motivating)
+
+Bell's chat replies (mention chat and `&ai` / `&ask`) are friendly, witty and encouraging by default.
+Servers that want the old savage Bell can turn roast mode on. Summaries, moderation and Psych Support
+keep their neutral prompts.
 
 ```
-&roastlevel [off|light|roast]   show or set how mean Bell is in this server (Manage Server to set; default roast)
+&roastlevel [off|light|roast]   show or set Bell's voice in this server (Manage Server to set; default light)
 &noroast                        opt out: Bell is plain with you and won't joke about you to others
 &roastme                        opt back in
 ```
+
+Servers that already chose a level keep it; only the default changed (from `roast` to `light`).
 
 Limits, enforced in code and not only in the prompt (`bell_persona.py`):
 - No slurs, threats, "kys"-style lines, jabs about protected traits, appearance, health or family. A reply that trips the filter is retried once at `light`, then replaced with a short canned line; it is never sent.
@@ -103,9 +135,8 @@ hybrid commands, so they also work as `/slash` commands once slash commands have
 - Mod log: `&setmodlog [#channel]` / `&clearmodlog`. Manual actions, AutoMod actions and every
   confirmed agent action are logged there.
 
-### Engagement
+### Fun and AI
 
-- XP, levels, daily streaks and quests (`ENGAGEMENT_ENABLED`, `XP_*`, `STREAK_*`, `QUEST_*`).
 - Optional welcome concierge DM for new members, with channel suggestions.
 - AI conversation helpers: `&ai` / `&ask`, `&aisummary`, `&catchup`, `&serverinsights`, plus fun
   commands such as `&roast`, `&vibe`, `&futureme`, `&rizzcoach`, `&argument` and `&debate`.
@@ -113,71 +144,49 @@ hybrid commands, so they also work as `/slash` commands once slash commands have
 - Music: `&join`, `&play <link or search>`, `&queue`, `&skip`, and so on. Needs `ffmpeg`. Spotify
   links need `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`.
 
-### Economy
+The economy ("Business Empire"), XP / levels / streaks / quests and the Crush-o-Meter dice game were
+removed. Their old data files are left on disk untouched.
 
-A simulated "Business Empire": cash and daily claims, stocks, commodities, crypto, property,
-loans, private businesses, taxes, trades and auctions (`&balance`, `&dailyclaim`, `&stocks`,
-`&buy`, `&startbiz`, `&trade`, `&auction_start`, `&bizleaderboard`, ...). By default it is shared
-across every server the bot is in (`BUSINESS_GLOBAL_MODE=true`). An optional AI "market director"
-and an AI advisor can nudge it within bounded ranges (`BUSINESS_AI_*`).
+### /crush: who is someone's crush?
 
-### The Crush-o-Meter consent game
+`/crush [@member]` (yourself if you leave it out), or just `bell who is her crush`, reads recent server
+chat, works out who that member really talks with, and names their likely crush with a **crush score**
+out of 100. Groq `openai/gpt-oss-120b` (high reasoning) writes the playful read. The reply is an embed
+with a meter and score for the top three people, a 💞 mutual / 👀 one-sided label for each, the read,
+vibe tags and the crush.
 
-`&crushmeter` is a party game about the person who runs it. It replaced an older command that mined
-members' message history; that command and its data path are gone.
-
-- It only uses what the player deliberately gives it: `&crushmeter <answer>` (an answer to a fun prompt),
-  or one of the player's **own** messages that they reply to while running the command. A message
-  written by anyone else is ignored.
-- `&crushmeter @member` is a seeded daily dice roll, and the result says so. Nothing about that member
-  (messages, activity, roles) is looked at. Without a member, the player is paired with a fictional
-  character (a houseplant, a raccoon, a haunted rubber duck, ...).
-- It never reads DMs, never scans history and never tallies anyone's messages.
-- Off by default. A moderator runs `&crushgame on #channel`; the first time, the bot posts one notice
-  in that channel naming `&exclude` and `&wipefun`. Turning it on again never re-posts the notice.
-- `&exclude` (any time) stops you being named or playing, deletes your saved answer, and makes the
-  other member-targeted fun commands refuse to analyse you. `&include` undoes it. `&wipefun` deletes
-  your saved answer.
-- Every result ends with a fixed "just a joke" disclaimer, and every play counts against the
-  `crush_game` daily cap (`CRUSH_GAME_DAILY_CAP`, default 50).
-- Optional AI joke line: only when the provider is Groq. The prompt contains the player's display
-  name, the partner's display name (or the fictional character), the player's own answer and the
-  random score. It has its own daily cap (`CRUSH_GAME_FLAVOR_DAILY_CAP`). Without Groq the game is
-  template-only and makes no model call.
-- Old data from the removed command (`data/aicrush_state.json`) is never read, written, migrated or
-  deleted automatically. Only the bot owner can delete it, with `&legacydata wipe confirm`.
-
-### /crush: who does someone talk to most?
-
-`/crush [@member]` (yourself if you leave it out) reads recent server chat, works out who that member
-really talks with, and asks Groq `openai/gpt-oss-120b` (high reasoning) for a playful chemistry read
-and a guess at the likely crush. The reply is an embed with a chemistry meter for the top three
-people, a 💞 mutual / 👀 one-sided label for each, the read, vibe tags and the guess.
-
-How it guesses (all counted locally in `crush_guess.py`; the model only writes the playful part and
+How it decides (all counted locally in `crush_guess.py`; the model only writes the playful part and
 can only pick someone from the local top three):
 
 - **Bonds, not volume.** Replies weigh 3, mentions 1, back-and-forth turns 1, plus a bonus for quick
   replies (within 90 s). Two-way bonds rank above one-sided ones, so whoever spams the most doesn't win.
 - **Recent counts more.** Each interaction is weighted with a two-week half-life.
-- **Where people actually talk.** Bell scans the `CRUSH_MAX_CHANNELS` most recently active channels
-  and threads (not sidebar order), up to `CRUSH_SCAN_PER_CHANNEL` messages each, a few at a time.
-- "Opposite/same gender" is only reported from the server's own gender roles, never inferred from text.
+- **Deep scan.** Bell reads the `CRUSH_MAX_CHANNELS` (default 20) most recently active channels and
+  threads, up to `CRUSH_SCAN_PER_CHANNEL` (default 1000) messages each.
+- **Opposite gender first.** If Bell knows both people's gender, same-gender people are left out of the
+  ranking. Gender comes from what members tell Bell (`/setgender male|female|clear` or
+  `bell I'm a girl`) or else from the server's gender roles. It is never guessed from chat text. People
+  whose gender is unknown are still ranked; if nobody of the opposite gender is left, Bell ranks
+  everyone and says so.
+- **Crush score** = 55% bond strength + 30% how mutual it is + 15% the model's confidence, shown as 1-99.
+  It always names someone when there is enough chat.
 
 Controls and limits:
 
-- `&crushguess on [#channel]` (Manage Server) turns it on and posts a one-time notice;
-  `&crushguess off` turns it off; `&crushguess status` shows the state and opt-out count.
+- On by default. The first use in a server posts a one-time notice in that channel.
+  `&crushguess off` (Manage Server) turns it off, `&crushguess on [#channel]` turns it back on, and
+  `&crushguess status` shows the state and opt-out count.
 - `/nocrush` opts a member out for good: their messages are never read, counted or named, and they
   can't run `/crush` either. `/crushme` undoes it.
 - Chat history lives in memory for one request and is never written to disk or logs. The model sees
   pseudonyms ("Member A") and cleaned text with no links, emails, phone numbers or ids; names are
-  put back only in the reply. Only opt-outs and on/off flags are saved (`data/crush_guess_state.json`).
+  put back only in the reply. Only opt-outs, on/off flags and self-set genders are saved
+  (`data/crush_guess_state.json`).
 - 10 minute cooldown per member and `CRUSH_DAILY_CAP` runs per server per day. A run that finds too
   little chat gives the daily slot back. The same member's result is reused for 30 minutes (in memory),
   so re-running doesn't re-roll or spend budget; opting out clears those cached results.
 
-**Discord policy risk, in plain words.** The Discord Developer Policy says not to use API data to "profile Discord users, their identities, or their relationships with other users", and also restricts mining message content and using it for AI training. `/crush` profiles who a user talks to and guesses at their relationships, so it falls squarely under that rule. Discord can take action against the bot or its application, including removal. The bot owner knows this and chose to ship it anyway. Message Content intent review (if the bot is verified) is the most likely place this gets noticed. Groq's terms also apply to what is sent to them. To lower the risk, leave `&crushguess on` off in servers you don't control.
+**Discord policy risk, in plain words.** The Discord Developer Policy says not to use API data to "profile Discord users, their identities, or their relationships with other users", and also restricts mining message content and using it for AI training. `/crush` profiles who a user talks to and guesses at their relationships, so it falls squarely under that rule. Discord can take action against the bot or its application, including removal. The bot owner knows this and chose to ship it anyway. Message Content intent review (if the bot is verified) is the most likely place this gets noticed. Groq's terms also apply to what is sent to them. Because `/crush` is now on by default, it reaches every server the bot is in; to lower the risk, run `&crushguess off` in servers you don't control.
 
 ### Agent tools (`&agent`)
 

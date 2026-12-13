@@ -43,32 +43,20 @@ real community's messages, members or state files. The offline parts use the syn
    appears in `#mod-log`.
 4. `&warn @TestPlayer demo warning`, then `&warnings @TestPlayer`. Point out the `#mod-log` entry.
 
-## 2. The crush consent game (5 minutes)
+## 2. Talk to Bell, and /crush (5 minutes)
 
-Talking points: the game only uses what the player types; pairings are dice rolls; nothing is read
-from history or DMs; opt-out works at any time.
+Talking points: plain-language requests only run everyday commands; /crush reads recent server chat
+(never DMs), is on by default with a one-time notice, and anyone can opt out for good.
 
-1. In `#games`, `&crushmeter` first. It replies that the game is not enabled: **off by default**.
-2. `&crushgame on #games`. The bot posts the one-time "Fun features notice" naming `&exclude` and
-   `&wipefun`. Run `&crushgame off` then `&crushgame on #games` again and show that the notice is
-   **not** re-posted.
-3. `&crushmeter`: you are paired with a **fictional character** (a raccoon with a lemonade stand, a
-   haunted rubber duck, ...). The result shows a fun prompt.
-4. `&crushmeter pineapple pizza and lo-fi beats`: the answer you typed drives your silly label. This is
-   the only personal input the game stores, and only because you typed it.
-5. *(second account)* `&crushmeter @TestPlayer`. The result says "Random pairing ... pure dice roll,
-   nothing about TestPlayer was looked at". Run it again: the same pair gets the same score for
-   the rest of the UTC day, because it is seeded, not analysed.
-6. Point at the disclaimer that ends every result ("Just a joke game! ...").
-7. *(second account)* As TestPlayer, run `&exclude`. Then, as yourself, `&crushmeter @TestPlayer`
-   is refused, and `&roast @TestPlayer` / `&vibe @TestPlayer` also refuse. TestPlayer runs
-   `&include` to opt back in, and `&wipefun` to delete any saved answer.
-8. Budget cap: keep playing. With `CRUSH_GAME_DAILY_CAP=3`, the fourth play replies "The
-   Crush-o-Meter has used up its daily fun budget. Try again tomorrow!" No model was asked; the
-   cap is enforced by the budget governor.
-
-If Groq is configured, results may include one extra AI joke line. Its prompt contains only the
-display names shown in the result, your typed answer and the random score.
+1. `bell show my pfp`, then reply to one of TestPlayer's messages with `bell show her pfp`. Bell shows
+   the right avatar. `bell show your pfp` shows Bell's own.
+2. `bell kick @TestPlayer`: Bell refuses and says moderation needs the real `&kick` command.
+3. `bell motivate me for my exam`: a short pep talk (a built-in line if no AI key is set).
+4. *(second account)* `bell I'm a girl`. As yourself, `/setgender male`.
+5. Chat back and forth between the two accounts for a bit, then `bell who is my crush`. The first use
+   posts the one-time notice; the result names TestPlayer with a crush score out of 100.
+6. *(second account)* `/nocrush`. Now `/crush` is refused for TestPlayer and they are never named.
+   `/crushme` undoes it. `&crushguess off` (Manage Server) turns the feature off for the server.
 
 ## 3. Budget governor (3 minutes, partly offline)
 
@@ -128,7 +116,7 @@ Talking points:
 Talking points: everything is off by default; a moderator has to opt in per server; nothing
 consequential is executed without a human click.
 
-1. `&agentic status`: scheduled tasks, escalation and nudges are all **off**.
+1. `&agentic status`: scheduled tasks and escalation are both **off**.
 2. **Scheduled task**:
    - `&agentic scheduled on`
    - `&agentic task add demo-digest | @hourly | #general | Post a two-line friendly reminder to drink water.`
@@ -149,13 +137,8 @@ consequential is executed without a human click.
    - Click **Confirm**: the decision is **recorded** in the mod log, and nothing is applied
      to TestPlayer. Bell never applies an escalation automatically. Trigger AutoMod again and show
      that no second proposal appears within 24 hours.
-4. **Engagement nudges**:
-   - `&agentic nudges on #general 5`.
-   - Members get nudges only after their own `&nudges on`. Run `&nudges on`, then `&nudges` to show
-     your status. A nudge is sent at most once per member per day, only while a streak is alive or a
-     quest is open, and is templated (no model call).
-5. Turn everything off: `&agentic scheduled off`, `&agentic escalation off`, `&agentic nudges off`,
-   `&crushgame off`, `&automod off`.
+4. Turn everything off: `&agentic scheduled off`, `&agentic escalation off`, `&crushguess off`,
+   `&automod off`.
 
 ## 6. Storage and migration preview (1 minute, offline)
 

@@ -67,8 +67,8 @@ Nothing to configure: leave `DATABASE_URL` unset.
 | `guild_settings` | `data/mod_config.json` | yes | `bell_guild_settings` | Per-server settings: moderation config, mod-log channel, feature toggles, the `agentic` automation block. |
 | `warnings` | `data/warnings.json` | yes | `bell_warnings` | Manual moderator warnings. |
 | `mod_log` | `data/ai_mod_state.json` | yes | `bell_mod_log` | AI moderation case log, appeals, review actions, risk, metrics. |
-| `engagement` | `data/engagement_state.json` | yes | `bell_engagement` | XP, levels, streaks, quests. |
-| `economy` | `data/business_state.json` | yes | `bell_economy` | Economy / business simulation. |
+| `engagement` | `data/engagement_state.json` | yes | `bell_engagement` | Retired (XP, levels, streaks, quests were removed); old file left untouched. |
+| `economy` | `data/business_state.json` | yes | `bell_economy` | Retired (the economy was removed); old file left untouched. |
 | `altfinder` | `data/altfinder_state.json` | yes | `bell_altfinder` | Alt-account detection state. |
 | `socialintel` | `data/socialintel_state.json` | yes | `bell_socialintel` | Interaction statistics. |
 | `capabilities_overrides` | `data/capabilities_overrides.json` | no | `bell_capabilities_overrides` | Owner overrides for the capability catalog. |
@@ -207,9 +207,8 @@ Agentic automation has no global switch. Each server must opt in, using an accou
   scheduled agent tasks. New tasks start disabled.
 - `&agentic escalation on [threshold] [#mod-channel]` for escalation proposals. Confirming a
   proposal only records the decision; nothing is applied automatically.
-- `&agentic nudges on [#channel] [server daily cap]` for engagement nudges. Each member must also
-  opt in with `&nudges on`.
-- `&crushgame on #channel` for the Crush-o-Meter game.
+- `/crush` is the exception: it is **on by default**. Run `&crushguess off` in servers where you don't
+  want it.
 
 As the bot operator, decide which servers you are comfortable enabling these on, and set the global
 daily caps in `.env` to limit what any server can spend.
