@@ -23,9 +23,27 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+import bell_intents
 import bell_persona
 import message_wipe
+
+try:  # confessions.py ships with the deployed build; keep the bot bootable without it.
+    import confessions
+except ImportError:  # pragma: no cover - depends on the deployment
+    confessions = None
+    print("[CONFESSIONS] confessions.py not found; /confess is disabled until it is added.")
 import crush_guess
+import presence
+import bell_birthdays
+import bell_memory
+import bell_verdict
+
+import agent_core
+import agent_tools
+import agentic_automation
+import crush_game
+import groq_budget
+import storage
 
 try:
     import yt_dlp
@@ -97,7 +115,7 @@ OPENROUTER_MODELS_URL = os.getenv("OPENROUTER_MODELS_URL", "https://openrouter.a
 OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "Discord Mod Bot").strip()
 OPENROUTER_HTTP_REFERER = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip()
+GROQ_MODEL, GROQ_FALLBACK_MODELS = groq_budget.load_groq_model_config(os.environ)
 GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions").strip()
 GROQ_MODELS_URL = os.getenv("GROQ_MODELS_URL", "https://api.groq.com/openai/v1/models").strip()
 AI_MAX_HISTORY = env_int("AI_MAX_HISTORY", 4, 2)
@@ -150,14 +168,6 @@ OPENROUTER_FALLBACK_MODELS = [
     ).split(",")
     if model.strip()
 ]
-GROQ_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "GROQ_FALLBACK_MODELS",
-        "llama-3.1-8b-instant,gemma2-9b-it",
-    ).split(",")
-    if model.strip()
-]
 
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg").strip() or "ffmpeg"
 MUSIC_MAX_PLAYLIST_ITEMS = env_int("MUSIC_MAX_PLAYLIST_ITEMS", 50, 1)
@@ -175,39 +185,13 @@ if _AICRUSH_MAX_CHANNELS_RAW.isdigit():
     AICRUSH_MAX_CHANNELS = max(0, int(_AICRUSH_MAX_CHANNELS_RAW))
 else:
     AICRUSH_MAX_CHANNELS = 0
-AICRUSH_MAX_CONTEXT_CHARS = env_int("AICRUSH_MAX_CONTEXT_CHARS", 16000, 3000)
 AICRUSH_MAX_HISTORY_MESSAGES = env_int("AICRUSH_MAX_HISTORY_MESSAGES", 12000, 500)
 AICRUSH_SCAN_PAUSE_EVERY = env_int("AICRUSH_SCAN_PAUSE_EVERY", 260, 50)
 AICRUSH_SCAN_PAUSE_SECONDS = env_float("AICRUSH_SCAN_PAUSE_SECONDS", 0.12, 0.0)
 AICRUSH_CACHE_SECONDS = env_int("AICRUSH_CACHE_SECONDS", 900, 30)
-AICRUSH_MATCH_COOLDOWN_HOURS = env_int("AICRUSH_MATCH_COOLDOWN_HOURS", 24, 1)
-AICRUSH_STATE_FLUSH_SECONDS = env_int("AICRUSH_STATE_FLUSH_SECONDS", 30, 10)
-AICRUSH_BACKFILL_MESSAGE_BUDGET = env_int("AICRUSH_BACKFILL_MESSAGE_BUDGET", 3500, 200)
-AICRUSH_BACKFILL_TIME_BUDGET_SECONDS = env_float(
-    "AICRUSH_BACKFILL_TIME_BUDGET_SECONDS", 10.0, 1.0
-)
-AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES = env_int(
-    "AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES", 14000, 1000
-)
-AICRUSH_COMMAND_MAX_BACKFILL_SECONDS = env_float(
-    "AICRUSH_COMMAND_MAX_BACKFILL_SECONDS", 32.0, 5.0
-)
 AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS = env_int(
     "AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS", 21600, 300
 )
-AICRUSH_STATE_STALE_SECONDS = env_int("AICRUSH_STATE_STALE_SECONDS", 1800, 60)
-AICRUSH_RANK_MODEL = os.getenv("AICRUSH_RANK_MODEL", "openai/gpt-oss-120b").strip()
-AICRUSH_EXPLAIN_MODEL = os.getenv(
-    "AICRUSH_EXPLAIN_MODEL", "llama-3.3-70b-versatile"
-).strip()
-AICRUSH_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "AICRUSH_FALLBACK_MODELS",
-        "llama-3.3-70b-versatile,openai/gpt-oss-20b",
-    ).split(",")
-    if model.strip()
-]
 ALTFINDER_STATE_FLUSH_SECONDS = env_int("ALTFINDER_STATE_FLUSH_SECONDS", 30, 10)
 ALTFINDER_BACKFILL_MESSAGE_BUDGET = env_int(
     "ALTFINDER_BACKFILL_MESSAGE_BUDGET", 3200, 200
@@ -224,18 +208,13 @@ ALTFINDER_COMMAND_MAX_BACKFILL_SECONDS = env_float(
 ALTFINDER_CACHE_SECONDS = env_int("ALTFINDER_CACHE_SECONDS", 900, 30)
 ALTFINDER_MAX_RESULTS = env_int("ALTFINDER_MAX_RESULTS", 5, 1)
 ALTFINDER_MAX_SUSPECTS = 3
-ALTFINDER_RANK_MODEL = os.getenv("ALTFINDER_RANK_MODEL", "openai/gpt-oss-120b").strip()
-ALTFINDER_EXPLAIN_MODEL = os.getenv(
+ALTFINDER_RANK_MODEL = groq_budget.load_primary_model("ALTFINDER_RANK_MODEL", "openai/gpt-oss-120b")
+ALTFINDER_EXPLAIN_MODEL = groq_budget.load_primary_model(
     "ALTFINDER_EXPLAIN_MODEL", "openai/gpt-oss-120b"
-).strip()
-ALTFINDER_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "ALTFINDER_FALLBACK_MODELS",
-        "moonshotai/kimi-k2-instruct-0905,llama-3.3-70b-versatile,openai/gpt-oss-20b",
-    ).split(",")
-    if model.strip()
-]
+)
+ALTFINDER_FALLBACK_MODELS = groq_budget.load_model_chain(
+    "ALTFINDER_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b"
+)
 SOCIALINTEL_STATE_FLUSH_SECONDS = env_int("SOCIALINTEL_STATE_FLUSH_SECONDS", 30, 10)
 SOCIALINTEL_BACKFILL_MESSAGE_BUDGET = env_int(
     "SOCIALINTEL_BACKFILL_MESSAGE_BUDGET", 3200, 200
@@ -251,20 +230,15 @@ SOCIALINTEL_COMMAND_MAX_BACKFILL_SECONDS = env_float(
 )
 SOCIALINTEL_CACHE_SECONDS = env_int("SOCIALINTEL_CACHE_SECONDS", 900, 30)
 SOCIALINTEL_MAX_RESULTS = env_int("SOCIALINTEL_MAX_RESULTS", 5, 1)
-SOCIALINTEL_RANK_MODEL = os.getenv(
+SOCIALINTEL_RANK_MODEL = groq_budget.load_primary_model(
     "SOCIALINTEL_RANK_MODEL", "openai/gpt-oss-120b"
-).strip()
-SOCIALINTEL_EXPLAIN_MODEL = os.getenv(
-    "SOCIALINTEL_EXPLAIN_MODEL", "llama-3.3-70b-versatile"
-).strip()
-SOCIALINTEL_FALLBACK_MODELS = [
-    model.strip()
-    for model in os.getenv(
-        "SOCIALINTEL_FALLBACK_MODELS",
-        "moonshotai/kimi-k2-instruct-0905,openai/gpt-oss-20b,llama-3.3-70b-versatile",
-    ).split(",")
-    if model.strip()
-]
+)
+SOCIALINTEL_EXPLAIN_MODEL = groq_budget.load_primary_model(
+    "SOCIALINTEL_EXPLAIN_MODEL", "openai/gpt-oss-120b"
+)
+SOCIALINTEL_FALLBACK_MODELS = groq_budget.load_model_chain(
+    "SOCIALINTEL_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b"
+)
 THREADREVIVE_PROACTIVE_ENABLED = env_bool("THREADREVIVE_PROACTIVE_ENABLED", False)
 THREADREVIVE_PROACTIVE_MIN_IDLE_MINUTES = env_int(
     "THREADREVIVE_PROACTIVE_MIN_IDLE_MINUTES", 180, 15
@@ -301,87 +275,16 @@ FUN_USER_RATE_WINDOW_SECONDS = env_int("FUN_USER_RATE_WINDOW_SECONDS", 45, 5)
 FUN_USER_RATE_MAX_CALLS = env_int("FUN_USER_RATE_MAX_CALLS", 3, 1)
 FUN_CHANNEL_RATE_WINDOW_SECONDS = env_int("FUN_CHANNEL_RATE_WINDOW_SECONDS", 20, 5)
 FUN_CHANNEL_RATE_MAX_CALLS = env_int("FUN_CHANNEL_RATE_MAX_CALLS", 4, 1)
-ENGAGEMENT_ENABLED = env_bool("ENGAGEMENT_ENABLED", True)
-ENGAGEMENT_STATE_FLUSH_SECONDS = env_int("ENGAGEMENT_STATE_FLUSH_SECONDS", 30, 10)
-XP_MIN_MESSAGE_CHARS = env_int("XP_MIN_MESSAGE_CHARS", 15, 2)
-XP_MESSAGE_COOLDOWN_SECONDS = env_int("XP_MESSAGE_COOLDOWN_SECONDS", 45, 5)
-XP_DAILY_CAP = env_int("XP_DAILY_CAP", 220, 30)
-STREAK_GRACE_HOURS = env_int("STREAK_GRACE_HOURS", 36, 12)
-QUEST_DAILY_COUNT = env_int("QUEST_DAILY_COUNT", 3, 1)
 AUTO_LOOPS_ENABLED = env_bool("AUTO_LOOPS_ENABLED", False)
 AUTO_LOOP_MAX_POSTS_PER_HOUR = env_int("AUTO_LOOP_MAX_POSTS_PER_HOUR", 3, 1)
 AUTO_LOOP_HUB_CHANNEL_ONLY = env_bool("AUTO_LOOP_HUB_CHANNEL_ONLY", True)
-EVENT_DEFAULT_DURATION_MINUTES = env_int("EVENT_DEFAULT_DURATION_MINUTES", 10, 3)
 STRIKE_DECAY_DAYS = env_int("STRIKE_DECAY_DAYS", 7, 1)
 MOD_HEAT_THRESHOLD = env_float("MOD_HEAT_THRESHOLD", 0.72, 0.1)
 MOD_HEAT_SLOWMODE_SECONDS = env_int("MOD_HEAT_SLOWMODE_SECONDS", 20, 5)
-NL_ENGAGEMENT_TRIGGERS = env_bool("NL_ENGAGEMENT_TRIGGERS", True)
 WELCOME_CONCIERGE_ENABLED = env_bool("WELCOME_CONCIERGE_ENABLED", True)
 WELCOME_DM_TIMEOUT_MINUTES = env_int("WELCOME_DM_TIMEOUT_MINUTES", 1440, 10)
 WELCOME_RECOMMENDATION_COUNT = env_int("WELCOME_RECOMMENDATION_COUNT", 5, 1)
 WELCOME_INTEREST_MAX_CHARS = env_int("WELCOME_INTEREST_MAX_CHARS", 240, 40)
-BUSINESS_ENABLED = env_bool("BUSINESS_ENABLED", True)
-BUSINESS_STATE_FLUSH_SECONDS = env_int("BUSINESS_STATE_FLUSH_SECONDS", 30, 10)
-BUSINESS_GLOBAL_MODE = env_bool("BUSINESS_GLOBAL_MODE", True)
-BUSINESS_STARTER_CASH = env_int("BUSINESS_STARTER_CASH", 10000, 100)
-BUSINESS_DAILY_CLAIM = env_int("BUSINESS_DAILY_CLAIM", 1500, 10)
-BUSINESS_DAILY_CLAIM_STREAK_BONUS = env_int("BUSINESS_DAILY_CLAIM_STREAK_BONUS", 250, 0)
-BUSINESS_HOURLY_INTEREST_RATE = env_float("BUSINESS_HOURLY_INTEREST_RATE", 0.0012, 0.0)
-BUSINESS_LOAN_GRACE_HOURS = env_int("BUSINESS_LOAN_GRACE_HOURS", 24, 1)
-BUSINESS_MAX_DEBT_TO_NETWORTH = env_float("BUSINESS_MAX_DEBT_TO_NETWORTH", 1.8, 0.1)
-BUSINESS_STOCK_COUNT = env_int("BUSINESS_STOCK_COUNT", 16, 6)
-BUSINESS_MARKET_EVENT_CHANCE = env_float("BUSINESS_MARKET_EVENT_CHANCE", 0.18, 0.0)
-BUSINESS_TRANSACTION_FEE_RATE = env_float("BUSINESS_TRANSACTION_FEE_RATE", 0.01, 0.0)
-BUSINESS_PROPERTY_MAINTENANCE_RATE = env_float("BUSINESS_PROPERTY_MAINTENANCE_RATE", 0.004, 0.0)
-BUSINESS_PROPERTY_TAX_RATE = env_float("BUSINESS_PROPERTY_TAX_RATE", 0.006, 0.0)
-BUSINESS_AUCTION_SNIPING_WINDOW_SECONDS = env_int("BUSINESS_AUCTION_SNIPING_WINDOW_SECONDS", 30, 5)
-BUSINESS_AUCTION_SNIPING_EXTEND_SECONDS = env_int("BUSINESS_AUCTION_SNIPING_EXTEND_SECONDS", 60, 10)
-BUSINESS_MAX_OPEN_TRADES = env_int("BUSINESS_MAX_OPEN_TRADES", 5, 1)
-BUSINESS_MAX_OPEN_AUCTIONS = env_int("BUSINESS_MAX_OPEN_AUCTIONS", 3, 1)
-BUSINESS_COMMAND_COOLDOWN_SECONDS = env_int("BUSINESS_COMMAND_COOLDOWN_SECONDS", 3, 1)
-BUSINESS_LEDGER_MAX_ENTRIES = env_int("BUSINESS_LEDGER_MAX_ENTRIES", 50000, 1000)
-BUSINESS_AI_PERSONALIZATION_ENABLED = env_bool("BUSINESS_AI_PERSONALIZATION_ENABLED", True)
-BUSINESS_AI_TUNING_ENABLED = env_bool("BUSINESS_AI_TUNING_ENABLED", True)
-BUSINESS_AI_MAX_TOKENS = env_int("BUSINESS_AI_MAX_TOKENS", 140, 60)
-BUSINESS_AI_PERSONALIZATION_CACHE_SECONDS = env_int(
-    "BUSINESS_AI_PERSONALIZATION_CACHE_SECONDS", 900, 60
-)
-BUSINESS_AI_DIRECTOR_INTERVAL_HOURS = env_int("BUSINESS_AI_DIRECTOR_INTERVAL_HOURS", 3, 1)
-BUSINESS_SCHEMA_VERSION = env_int("BUSINESS_SCHEMA_VERSION", 2, 2)
-BUSINESS_MARKET_TICK_MINUTES = env_int("BUSINESS_MARKET_TICK_MINUTES", 15, 5)
-BUSINESS_WORLD_EVENT_INTERVAL_MINUTES = env_int("BUSINESS_WORLD_EVENT_INTERVAL_MINUTES", 120, 30)
-BUSINESS_WEEKLY_CYCLE_DAYS = env_int("BUSINESS_WEEKLY_CYCLE_DAYS", 7, 1)
-BUSINESS_EVENT_MAX_PER_DAY = env_int("BUSINESS_EVENT_MAX_PER_DAY", 6, 1)
-BUSINESS_ENABLE_COMMODITIES = env_bool("BUSINESS_ENABLE_COMMODITIES", True)
-BUSINESS_ENABLE_CRYPTO = env_bool("BUSINESS_ENABLE_CRYPTO", True)
-BUSINESS_ENABLE_PRIVATE_BUSINESSES = env_bool("BUSINESS_ENABLE_PRIVATE_BUSINESSES", True)
-BUSINESS_CIRCUIT_BREAKER_DROP_PCT = env_float("BUSINESS_CIRCUIT_BREAKER_DROP_PCT", 25.0, 5.0)
-BUSINESS_MARKET_HALT_DROP_PCT = env_float("BUSINESS_MARKET_HALT_DROP_PCT", 15.0, 5.0)
-BUSINESS_CAPITAL_GAINS_SHORT_RATE = env_float("BUSINESS_CAPITAL_GAINS_SHORT_RATE", 0.15, 0.0)
-BUSINESS_CAPITAL_GAINS_LONG_RATE = env_float("BUSINESS_CAPITAL_GAINS_LONG_RATE", 0.10, 0.0)
-BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS = env_int("BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS", 7, 1)
-BUSINESS_INCOME_TAX_ENABLED = env_bool("BUSINESS_INCOME_TAX_ENABLED", True)
-MALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("MALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
-FEMALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("FEMALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
-EXTRA_MALE_ROLE_HINTS = {
-    item.strip().lower()
-    for item in os.getenv("MALE_ROLE_HINTS", "").split(",")
-    if item.strip()
-}
-EXTRA_FEMALE_ROLE_HINTS = {
-    item.strip().lower()
-    for item in os.getenv("FEMALE_ROLE_HINTS", "").split(",")
-    if item.strip()
-}
-
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
@@ -391,20 +294,31 @@ intents.presences = DISCORD_ENABLE_PRESENCE_INTENT
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 
 DATA_DIR = Path("data")
-WARNINGS_FILE = DATA_DIR / "warnings.json"
-MOD_CONFIG_FILE = DATA_DIR / "mod_config.json"
-AI_MOD_STATE_FILE = DATA_DIR / "ai_mod_state.json"
-CAPABILITIES_OVERRIDES_FILE = DATA_DIR / "capabilities_overrides.json"
-CAPABILITIES_CATALOG_FILE = DATA_DIR / "capabilities_catalog.json"
+ROAST_SETTINGS_FILE = DATA_DIR / bell_persona.SETTINGS_FILENAME
+CRUSH_STATE_FILE = DATA_DIR / crush_guess.STATE_FILENAME
+PRESENCE_STATE_FILE = DATA_DIR / presence.STATE_FILENAME
+MEMORY_STATE_FILE = DATA_DIR / bell_memory.STATE_FILENAME
+BIRTHDAY_STATE_FILE = DATA_DIR / bell_birthdays.STATE_FILENAME
+# Every JSON state document goes through the storage adapter (storage.py); these
+# are its keys. File names and formats on disk are listed in storage.AREAS.
+WARNINGS_KEY = "warnings"
+MOD_CONFIG_KEY = "guild_settings"
+AI_MOD_STATE_KEY = "mod_log"
+CAPABILITIES_OVERRIDES_KEY = "capabilities_overrides"
+CAPABILITIES_CATALOG_KEY = "capabilities_catalog"
 BAD_WORDS_FILE = DATA_DIR / "bad_words.txt"
-ENGAGEMENT_STATE_FILE = DATA_DIR / "engagement_state.json"
-BUSINESS_STATE_FILE = DATA_DIR / "business_state.json"
-AICRUSH_STATE_FILE = DATA_DIR / "aicrush_state.json"
-ROAST_SETTINGS_FILE = DATA_DIR / "roast_settings.json"
-CRUSH_STATE_FILE = DATA_DIR / "crush_guess_state.json"
-ALTFINDER_STATE_FILE = DATA_DIR / "altfinder_state.json"
-SOCIALINTEL_STATE_FILE = DATA_DIR / "socialintel_state.json"
-PERSISTENCE_ERROR_LAST_TS: dict[str, float] = {}
+# Legacy data from the removed history-mining aicrush feature. Nothing reads or
+# writes it any more; it is only deleted if the bot owner runs `&legacydata wipe confirm`.
+# Retired features (economy/business and XP/quests/streaks were removed). Their saved
+# data is kept on disk and stays migratable, but the bot no longer reads or writes it.
+ENGAGEMENT_STATE_KEY = "engagement"
+BUSINESS_STATE_KEY = "economy"
+LEGACY_AICRUSH_STATE_KEY = "legacy_aicrush"
+CRUSH_GAME_STATE_KEY = "crush_game"
+ALTFINDER_STATE_KEY = "altfinder"
+SOCIALINTEL_STATE_KEY = "socialintel"
+AGENTIC_STATE_KEY = "agentic_state"
+GROQ_BUDGET_STATE_KEY = "groq_budget"
 
 LINK_PATTERN = re.compile(r"(https?://|www\.|discord\.gg/)", re.IGNORECASE)
 WORD_PATTERN = re.compile(r"\b[\w']+\b")
@@ -488,6 +402,10 @@ async def persona_chat_reply(
             protected_mentions=protected,
             user_text=user_text,
         )
+        if guild_id is not None and not opted_out:
+            notes = MEMORY_STORE.prompt_block(guild_id, author_id)
+            if notes:
+                system = f"{system}\n\n{notes}"
         return await request_ai_completion(
             [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}],
             max_tokens=AI_MAX_TOKENS,
@@ -512,6 +430,21 @@ MODEL_CACHE_TS = 0.0
 MODEL_CACHE_TTL_SECONDS = 600
 AI_REQUEST_SEMAPHORE = asyncio.Semaphore(AI_MAX_INFLIGHT)
 AI_CIRCUIT_OPEN_UNTIL: dict[str, float] = {}
+GROQ_BUDGET_STATE_FILE = Path(
+    os.getenv("GROQ_BUDGET_STATE_FILE", "").strip() or str(DATA_DIR / "groq_budget_state.json")
+)
+# JSON files under data/ by default; PostgreSQL only when DATABASE_URL is set.
+STORAGE = storage.backend_from_env(
+    os.environ, data_dir=DATA_DIR, paths={GROQ_BUDGET_STATE_KEY: GROQ_BUDGET_STATE_FILE}
+)
+# Usage counters survive restarts. With the JSON backend one bot process is assumed
+# to own the counters; a shared backend (DATABASE_URL) makes them multi-process safe.
+GROQ_BUDGET = groq_budget.GroqBudgetGovernor.from_env(
+    os.environ,
+    state_path=GROQ_BUDGET_STATE_FILE,
+    storage_backend=STORAGE,
+    storage_key=GROQ_BUDGET_STATE_KEY,
+)
 AI_MOD_STATE: dict[str, Any] = {}
 AI_MOD_STATE_DIRTY = False
 AI_MOD_STATE_LOCK = asyncio.Lock()
@@ -552,9 +485,7 @@ AI_MOD_HINGLISH_NORMALIZE_MAP: dict[str, str] = {
     "chutiya": "abuse",
     "chutya": "abuse",
     "madarchod": "abuse",
-    "mc": "abuse",
     "bhenchod": "abuse",
-    "bc": "abuse",
     "gandu": "abuse",
     "bakchod": "abusive",
     "bakchodi": "abusive",
@@ -624,7 +555,7 @@ CAPABILITY_QUERY_DOMAIN_TERMS: dict[str, set[str]] = {
     "ai": {"ai", "assistant", "model", "summary", "psych", "argument", "debate", "translate", "translation", "hinglish"},
     "business": {"business", "economy", "market", "stock", "loan", "tax", "portfolio", "networth"},
     "utility": {"utility", "avatar", "userinfo", "serverinfo", "poll", "remind", "snipe"},
-    "fun": {"fun", "roast", "aicrush", "vibe", "futureme", "rizz", "serverlore"},
+    "fun": {"fun", "roast", "crush", "vibe", "futureme", "rizz", "serverlore"},
     "music": {"music", "play", "queue", "join", "leave", "skip", "pause", "resume", "spotify", "youtube"},
     "engagement": {"xp", "rank", "leaderboard", "streak", "daily", "quests", "event", "catchup", "insights"},
 }
@@ -804,12 +735,6 @@ MUSIC_NOW_PLAYING: dict[int, MusicTrack] = {}
 MUSIC_TEXT_CHANNELS: dict[int, int] = {}
 MUSIC_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 APP_COMMANDS_SYNCED = False
-AICRUSH_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
-AICRUSH_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
-AICRUSH_ALIAS_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
-AICRUSH_CHANNEL_RECENT_AUTHORS: dict[tuple[int, int], deque[tuple[float, int]]] = defaultdict(
-    lambda: deque(maxlen=80)
-)
 AICRUSH_MESSAGE_AUTHOR_CACHE: dict[int, tuple[int, float]] = {}
 ALTFINDER_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 ALTFINDER_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
@@ -834,86 +759,23 @@ MESSAGE_WINDOW_LOCKS: dict[tuple, asyncio.Lock] = defaultdict(asyncio.Lock)
 MESSAGE_WINDOW_CACHE_MAX_ENTRIES = 90
 FUN_USER_RATE_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=40))
 FUN_CHANNEL_RATE_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=60))
-AICRUSH_LAST_MATCHES: dict[tuple[int, int], tuple[int, float]] = {}
 ROAST_RECENT_OUTPUTS: dict[tuple[int, int, str], deque[tuple[float, str]]] = defaultdict(
     lambda: deque(maxlen=8)
 )
 AUTOMOD_STRIKE_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=12))
 WELCOME_ONBOARDING_SESSIONS: dict[tuple[int, int], dict[str, object]] = {}
-ENGAGEMENT_STATE: dict[str, object] = {"guilds": {}}
-ENGAGEMENT_STATE_DIRTY = False
-ENGAGEMENT_STATE_LOCK = asyncio.Lock()
-AICRUSH_STATE: dict[str, Any] = {}
-AICRUSH_STATE_DIRTY = False
-AICRUSH_STATE_LOCK = asyncio.Lock()
 ALTFINDER_STATE: dict[str, Any] = {}
 ALTFINDER_STATE_DIRTY = False
 ALTFINDER_STATE_LOCK = asyncio.Lock()
 SOCIALINTEL_STATE: dict[str, Any] = {}
 SOCIALINTEL_STATE_DIRTY = False
 SOCIALINTEL_STATE_LOCK = asyncio.Lock()
-BUSINESS_STATE: dict[str, Any] = {}
-BUSINESS_STATE_DIRTY = False
-BUSINESS_STATE_LOCK = asyncio.Lock()
-BUSINESS_TICK_LOCK = asyncio.Lock()
-BUSINESS_LAST_COMMAND_TS: dict[int, float] = {}
-BUSINESS_TX_ROLLBACK_CACHE: dict[str, dict[str, Any]] = {}
-BUSINESS_AI_TEXT_CACHE: dict[tuple[str, int, int], tuple[float, str]] = {}
-BUSINESS_WORLD_EVENT_CACHE: dict[str, Any] = {"ts": 0.0, "event": None}
-BUSINESS_SYMBOL_POOL: list[tuple[str, str, str]] = [
-    ("ASTR", "Aster Dynamics", "tech"),
-    ("NOVA", "Nova Retail", "consumer"),
-    ("SURY", "Surya Energy", "energy"),
-    ("KRFT", "KraftMinds", "tech"),
-    ("VAAN", "Vaan Logistics", "industrial"),
-    ("PRSM", "Prism Media", "media"),
-    ("ANVL", "Anvil Manufacturing", "industrial"),
-    ("GLDN", "Golden Harvest Foods", "consumer"),
-    ("VEDA", "Veda Health", "health"),
-    ("RIVR", "Riverline Infra", "infra"),
-    ("BOLT", "Bolt Mobility", "auto"),
-    ("NEON", "Neon Telecom", "telecom"),
-    ("MINT", "Mint Finserv", "finance"),
-    ("ORBT", "Orbit Aerospace", "aero"),
-    ("TARA", "Tara Textiles", "consumer"),
-    ("KITE", "Kite Cloud", "tech"),
-    ("RAGA", "Raga Entertainment", "media"),
-    ("FERN", "Fern Biotech", "health"),
-    ("SPRK", "Spark Utilities", "energy"),
-    ("BANY", "Banyan Realty", "realty"),
-]
-BUSINESS_COMMODITY_POOL: list[tuple[str, str, str, float, float]] = [
-    ("GOLD", "Gold Bullion", "metals", 6600.0, 0.012),
-    ("OIL", "Crude Oil", "energy", 6200.0, 0.020),
-    ("WHEAT", "Wheat", "agri", 1800.0, 0.018),
-    ("STEEL", "Steel", "metals", 2600.0, 0.016),
-    ("LITH", "Lithium", "battery", 5200.0, 0.024),
-    ("COFFEE", "Coffee Beans", "agri", 2300.0, 0.022),
-    ("URAN", "Uranium", "energy", 4700.0, 0.026),
-]
-BUSINESS_CRYPTO_POOL: list[tuple[str, str, float, float]] = [
-    ("BITV", "BitVault", 92000.0, 0.055),
-    ("NEOX", "NeonX", 6200.0, 0.070),
-    ("AUR", "AuroraChain", 1100.0, 0.082),
-    ("SPRKX", "SparkX", 380.0, 0.095),
-    ("MEMZ", "MemeZ", 42.0, 0.130),
-]
-ENGAGEMENT_LAST_MESSAGE_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
 AUTO_LOOP_POST_HISTORY: dict[int, deque[float]] = defaultdict(lambda: deque(maxlen=80))
 CHANNEL_HEAT_EVENTS: dict[tuple[int, int], deque[tuple[float, float]]] = defaultdict(
     lambda: deque(maxlen=80)
 )
 CHANNEL_HEAT_SLOWMODE_STATE: dict[tuple[int, int], dict[str, float]] = {}
-EVENT_MESSAGE_COOLDOWNS: dict[tuple[int, int], float] = {}
-EVENT_SESSIONS: dict[int, dict[str, object]] = {}
 
-QUEST_LIBRARY: list[dict[str, object]] = [
-    {"id": "chat_5", "name": "Keep Chat Alive", "type": "messages", "target": 5, "reward": 32},
-    {"id": "reply_3", "name": "Reply Chain", "type": "replies", "target": 3, "reward": 28},
-    {"id": "mention_2", "name": "Tag Teammates", "type": "mentions", "target": 2, "reward": 26},
-    {"id": "thread_2", "name": "Thread Builder", "type": "threads", "target": 2, "reward": 34},
-    {"id": "long_2", "name": "Deep Thoughts", "type": "long_msgs", "target": 2, "reward": 30},
-]
 
 ICEBREAKER_PROMPTS = [
     "What is one tiny win you had today?",
@@ -921,13 +783,6 @@ ICEBREAKER_PROMPTS = [
     "If today had a title, what would it be?",
     "What is one take you would defend in voice chat for 10 minutes?",
     "What is one thing you learned this week that others can use?",
-]
-DAILY_CHALLENGES = [
-    "Share one productivity trick and react to someone else's tip.",
-    "Post a screenshot/photo of something that made your day better.",
-    "Drop one unpopular opinion and keep it respectful.",
-    "Recommend one movie/show and give it a one-line pitch.",
-    "Share one goal for today and report back later.",
 ]
 THREAD_REVIVE_PROMPTS = [
     "Quick revive: what changed since this thread was active last time?",
@@ -1140,161 +995,58 @@ def _sanitize_capabilities_overrides_payload(payload: Any) -> dict[str, Any]:
     return result
 
 
-def _safe_file_mtime(path: Path) -> float:
-    try:
-        return float(path.stat().st_mtime)
-    except OSError:
-        return 0.0
-
-
-def _clone_json_dict(payload: dict) -> dict:
-    try:
-        cloned = json.loads(json.dumps(payload))
-    except (TypeError, ValueError):
-        cloned = dict(payload)
-    return cloned if isinstance(cloned, dict) else {}
-
-
-def _json_backup_path(path: Path) -> Path:
-    return path.with_suffix(f"{path.suffix}.bak")
-
-
-def _read_json_file(path: Path) -> dict:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _log_persistence_error(path: Path, action: str, error: OSError) -> None:
-    now = time.monotonic()
-    key = f"{action}:{path}:{getattr(error, 'errno', 'unknown')}"
-    last_ts = PERSISTENCE_ERROR_LAST_TS.get(key, 0.0)
-    if now - last_ts < 25.0:
-        return
-    PERSISTENCE_ERROR_LAST_TS[key] = now
-    print(
-        f"[PERSISTENCE ERROR] action={action} path=`{path}` "
-        f"errno=`{getattr(error, 'errno', 'unknown')}` detail=`{error}`"
-    )
-
-
-def _write_text_atomic(path: Path, text: str) -> tuple[bool, OSError | None]:
-    temp_name = f"{path.name}.tmp-{os.getpid()}-{int(time.time() * 1000)}"
-    temp_path = path.with_name(temp_name)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path.write_text(text, encoding="utf-8")
-        os.replace(temp_path, path)
-        return True, None
-    except OSError as error:
-        _log_persistence_error(path, "atomic_replace", error)
-        # Fallback for platforms/filesystems where atomic replace can fail.
-        try:
-            path.write_text(text, encoding="utf-8")
-            try:
-                if temp_path.exists():
-                    temp_path.unlink()
-            except OSError:
-                pass
-            return True, None
-        except OSError as fallback_error:
-            _log_persistence_error(path, "direct_write", fallback_error)
-            error = fallback_error
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except OSError as cleanup_error:
-            _log_persistence_error(path, "temp_cleanup", cleanup_error)
-            pass
-        return False, error
+_STORAGE_SEEDED = False
+_SEEDED_KEYS = (
+    WARNINGS_KEY,
+    MOD_CONFIG_KEY,
+    AI_MOD_STATE_KEY,
+    ALTFINDER_STATE_KEY,
+    SOCIALINTEL_STATE_KEY,
+)
 
 
 def ensure_data_files() -> None:
+    global _STORAGE_SEEDED
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not WARNINGS_FILE.exists():
-        WARNINGS_FILE.write_text("{}", encoding="utf-8")
-    if not MOD_CONFIG_FILE.exists():
-        MOD_CONFIG_FILE.write_text("{}", encoding="utf-8")
-    if not AI_MOD_STATE_FILE.exists():
-        AI_MOD_STATE_FILE.write_text("{}", encoding="utf-8")
-    if not CAPABILITIES_OVERRIDES_FILE.exists():
-        CAPABILITIES_OVERRIDES_FILE.write_text(
-            json.dumps(_default_capabilities_overrides_payload(), indent=2),
-            encoding="utf-8",
-        )
-    if not CAPABILITIES_CATALOG_FILE.exists():
-        CAPABILITIES_CATALOG_FILE.write_text(
-            json.dumps(_default_capabilities_catalog_payload(), indent=2),
-            encoding="utf-8",
-        )
     if not BAD_WORDS_FILE.exists():
         BAD_WORDS_FILE.write_text(
             "# Add one blocked word per line.\n# Lines starting with # are ignored.\n",
             encoding="utf-8",
         )
-    if not ENGAGEMENT_STATE_FILE.exists():
-        ENGAGEMENT_STATE_FILE.write_text('{"guilds": {}}', encoding="utf-8")
-    if not BUSINESS_STATE_FILE.exists():
-        BUSINESS_STATE_FILE.write_text("{}", encoding="utf-8")
-    if not AICRUSH_STATE_FILE.exists():
-        AICRUSH_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
-    if not ALTFINDER_STATE_FILE.exists():
-        ALTFINDER_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
-    if not SOCIALINTEL_STATE_FILE.exists():
-        SOCIALINTEL_STATE_FILE.write_text('{"schema_version": 1, "guilds": {}}', encoding="utf-8")
+    # JSON files are re-seeded on every access (as before, so a deleted file comes
+    # back); a shared database backend is seeded once per process.
+    if STORAGE.shared and _STORAGE_SEEDED:
+        return
+    for key in _SEEDED_KEYS[:3]:
+        STORAGE.ensure_default(key)
+    if not STORAGE.exists(CAPABILITIES_OVERRIDES_KEY):
+        STORAGE.ensure_default(CAPABILITIES_OVERRIDES_KEY, _default_capabilities_overrides_payload())
+    if not STORAGE.exists(CAPABILITIES_CATALOG_KEY):
+        STORAGE.ensure_default(CAPABILITIES_CATALOG_KEY, _default_capabilities_catalog_payload())
+    for key in _SEEDED_KEYS[3:]:
+        STORAGE.ensure_default(key)
+    _STORAGE_SEEDED = True
 
 
-def read_json(path: Path) -> dict:
+def read_state(key: str) -> dict:
+    """The stored document for ``key`` (``{}`` when missing, empty or unreadable)."""
     ensure_data_files()
-    payload = _read_json_file(path)
-    if payload:
-        return payload
-    backup_payload = _read_json_file(_json_backup_path(path))
-    if backup_payload:
-        return backup_payload
-    return {}
+    return STORAGE.get(key) or {}
 
 
-def write_json(path: Path, payload: dict) -> bool:
-    cloned = _clone_json_dict(payload)
-
+def write_state(key: str, payload: dict) -> bool:
+    """Persist ``payload`` under ``key``; False if it could not be saved (already logged)."""
+    cloned = storage.clone_json_dict(payload)
     ensure_data_files()
-    try:
-        serialized = json.dumps(cloned, indent=2)
-    except (TypeError, ValueError):
-        print(f"[JSON SERIALIZE ERROR] Could not serialize payload for `{path}`.")
-        return False
-    ok, primary_error = _write_text_atomic(path, serialized)
-    if not ok:
-        if primary_error is not None:
-            print(
-                f"[JSON WRITE ERROR] Could not write `{path}` "
-                f"(errno={getattr(primary_error, 'errno', 'unknown')}: {primary_error})."
-            )
-        else:
-            print(f"[JSON WRITE ERROR] Could not write `{path}`.")
-        return False
-    backup_path = _json_backup_path(path)
-    backup_ok, backup_error = _write_text_atomic(backup_path, serialized)
-    if not backup_ok:
-        if backup_error is not None:
-            print(
-                f"[JSON BACKUP WRITE ERROR] Could not write `{backup_path}` "
-                f"(errno={getattr(backup_error, 'errno', 'unknown')}: {backup_error})."
-            )
-        else:
-            print(f"[JSON BACKUP WRITE ERROR] Could not write `{backup_path}`.")
-    return True
+    return STORAGE.set(key, cloned)
 
 
 def load_warnings() -> dict:
-    return read_json(WARNINGS_FILE)
+    return read_state(WARNINGS_KEY)
 
 
 def save_warnings(payload: dict) -> None:
-    write_json(WARNINGS_FILE, payload)
+    write_state(WARNINGS_KEY, payload)
 
 
 MOD_CONFIG_CACHE: dict | None = None
@@ -1307,7 +1059,7 @@ def load_mod_config() -> dict:
     now = time.monotonic()
     if MOD_CONFIG_CACHE is not None and now - MOD_CONFIG_CACHE_TS < MOD_CONFIG_CACHE_TTL_SECONDS:
         return MOD_CONFIG_CACHE
-    config = read_json(MOD_CONFIG_FILE)
+    config = read_state(MOD_CONFIG_KEY)
     MOD_CONFIG_CACHE = config
     MOD_CONFIG_CACHE_TS = now
     return config
@@ -1315,7 +1067,7 @@ def load_mod_config() -> dict:
 
 def save_mod_config(payload: dict) -> None:
     global MOD_CONFIG_CACHE, MOD_CONFIG_CACHE_TS
-    write_json(MOD_CONFIG_FILE, payload)
+    write_state(MOD_CONFIG_KEY, payload)
     MOD_CONFIG_CACHE = payload
     MOD_CONFIG_CACHE_TS = time.monotonic()
 
@@ -1371,7 +1123,7 @@ def _sanitize_ai_mod_state(payload: Any) -> dict[str, Any]:
 
 def load_ai_mod_state() -> None:
     global AI_MOD_STATE, AI_MOD_STATE_DIRTY
-    payload = read_json(AI_MOD_STATE_FILE)
+    payload = read_state(AI_MOD_STATE_KEY)
     AI_MOD_STATE = _sanitize_ai_mod_state(payload)
     AI_MOD_STATE_DIRTY = False
 
@@ -1398,7 +1150,7 @@ async def flush_ai_mod_state(force: bool = False) -> None:
         if not force and not AI_MOD_STATE_DIRTY:
             return
         try:
-            persisted = write_json(AI_MOD_STATE_FILE, AI_MOD_STATE)
+            persisted = write_state(AI_MOD_STATE_KEY, AI_MOD_STATE)
             if persisted:
                 AI_MOD_STATE_DIRTY = False
         except Exception:
@@ -1555,6 +1307,17 @@ def _ai_mod_normalize_hinglish(content: str) -> tuple[str, list[str]]:
     return " ".join(normalized), tags
 
 
+def _ai_mod_hint_hits(hints: set[str], *texts: str) -> int:
+    """Count hints that appear as whole words/phrases (so "upi" doesn't match "stupid")."""
+    hits = 0
+    for hint in hints:
+        # \w is Unicode-aware, so "éupi" or "upi٣" don't count as the word "upi".
+        pattern = r"(?<![\w])" + re.escape(hint) + r"(?![\w])"
+        if any(re.search(pattern, text) for text in texts):
+            hits += 1
+    return hits
+
+
 def _ai_mod_heuristic_payload(
     content: str,
     normalized_text: str,
@@ -1568,19 +1331,23 @@ def _ai_mod_heuristic_payload(
     score = 0.05
     suggested = "none"
 
-    scam_hits = sum(1 for hint in AI_MOD_SCAM_HINTS if hint in lowered or hint in normalized)
-    abuse_hits = sum(1 for hint in AI_MOD_ABUSE_HINTS if hint in lowered or hint in normalized)
-    spam_hits = sum(1 for hint in AI_MOD_SPAM_HINTS if hint in lowered or hint in normalized)
+    scam_hits = _ai_mod_hint_hits(AI_MOD_SCAM_HINTS, lowered, normalized)
+    abuse_hits = _ai_mod_hint_hits(AI_MOD_ABUSE_HINTS, lowered, normalized)
+    spam_hits = _ai_mod_hint_hits(AI_MOD_SPAM_HINTS, lowered, normalized)
     has_link = bool(LINK_PATTERN.search(content))
     has_many_mentions = len(re.findall(r"<@!?\d+>", content)) >= 4
-    repeated_chars = bool(re.search(r"(.)\1{6,}", content))
-    upper_ratio = (sum(1 for ch in content if ch.isupper()) / max(1, len(content))) if content else 0.0
+    repeated_chars = bool(re.search(r"(.)\1{11,}", content))
+    letters = [ch for ch in content if ch.isalpha()]
+    # Short shouts like "LOL" or "OMG" aren't spam; only judge caps on longer messages.
+    upper_ratio = (
+        sum(1 for ch in letters if ch.isupper()) / len(letters) if len(letters) >= 20 else 0.0
+    )
 
     if has_link and scam_hits >= 1:
         category = "scam_phishing"
         score = 0.78 + min(0.20, scam_hits * 0.05)
         tags.extend(["link_present", "scam_pattern"])
-    elif abuse_hits >= 2 or "kill yourself" in lowered:
+    elif abuse_hits >= 2 or re.search(r"(?<!\w)kill yourself(?!\w)", lowered):
         category = "harassment_toxic"
         score = 0.72 + min(0.18, abuse_hits * 0.04)
         tags.append("abusive_pattern")
@@ -2992,154 +2759,6 @@ def set_guild_modguard_enabled(guild_id: int, enabled: bool) -> None:
     save_mod_config(config)
 
 
-def get_guild_quest_mode_enabled(guild_id: int) -> bool:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    parsed = _read_optional_bool(guild_config.get("quest_mode_enabled"))
-    if parsed is None:
-        return True
-    return parsed
-
-
-def set_guild_quest_mode_enabled(guild_id: int, enabled: bool) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["quest_mode_enabled"] = bool(enabled)
-    save_mod_config(config)
-
-
-def get_guild_business_enabled(guild_id: int) -> bool:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    parsed = _read_optional_bool(guild_config.get("business_enabled"))
-    if parsed is None:
-        return BUSINESS_ENABLED
-    return parsed
-
-
-def set_guild_business_enabled(guild_id: int, enabled: bool) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["business_enabled"] = bool(enabled)
-    save_mod_config(config)
-
-
-def get_guild_business_market_paused(guild_id: int) -> bool:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    parsed = _read_optional_bool(guild_config.get("business_market_paused"))
-    if parsed is None:
-        return False
-    return parsed
-
-
-def set_guild_business_market_paused(guild_id: int, paused: bool) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["business_market_paused"] = bool(paused)
-    save_mod_config(config)
-
-
-def get_guild_business_moderation_enabled(guild_id: int) -> bool:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    parsed = _read_optional_bool(guild_config.get("business_moderation_enabled"))
-    if parsed is None:
-        return True
-    return parsed
-
-
-def set_guild_business_moderation_enabled(guild_id: int, enabled: bool) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["business_moderation_enabled"] = bool(enabled)
-    save_mod_config(config)
-
-
-def get_guild_business_tax_overrides(guild_id: int) -> dict[str, float]:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    raw = guild_config.get("business_tax_overrides")
-    if not isinstance(raw, dict):
-        return {}
-    parsed: dict[str, float] = {}
-    for key in ("transaction_fee_rate", "property_tax_rate", "property_maintenance_rate"):
-        try:
-            value = float(raw.get(key))
-        except (TypeError, ValueError):
-            continue
-        parsed[key] = max(0.0, value)
-    return parsed
-
-
-def set_guild_business_tax_overrides(guild_id: int, payload: dict[str, float]) -> None:
-    clean: dict[str, float] = {}
-    for key in ("transaction_fee_rate", "property_tax_rate", "property_maintenance_rate"):
-        if key not in payload:
-            continue
-        try:
-            clean[key] = max(0.0, float(payload[key]))
-        except (TypeError, ValueError):
-            continue
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    if clean:
-        config[guild_key]["business_tax_overrides"] = clean
-    else:
-        config[guild_key].pop("business_tax_overrides", None)
-    save_mod_config(config)
-
-
-def parse_role_id_list(raw_values: object) -> set[int]:
-    parsed: set[int] = set()
-    if isinstance(raw_values, list):
-        for raw in raw_values:
-            if isinstance(raw, int):
-                parsed.add(raw)
-            elif isinstance(raw, str) and raw.isdigit():
-                parsed.add(int(raw))
-    elif isinstance(raw_values, str):
-        for item in raw_values.split(","):
-            cleaned = item.strip()
-            if cleaned.isdigit():
-                parsed.add(int(cleaned))
-    return parsed
-
-
-def get_guild_gender_role_ids(guild_id: int) -> tuple[set[int], set[int]]:
-    config = load_mod_config()
-    guild_config = config.get(str(guild_id), {})
-    guild_male = parse_role_id_list(guild_config.get("male_role_ids"))
-    guild_female = parse_role_id_list(guild_config.get("female_role_ids"))
-    if guild_male or guild_female:
-        return guild_male, guild_female
-    return set(MALE_ROLE_IDS), set(FEMALE_ROLE_IDS)
-
-
-def set_guild_gender_role_ids(guild_id: int, male_role_ids: list[int], female_role_ids: list[int]) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    config.setdefault(guild_key, {})
-    config[guild_key]["male_role_ids"] = sorted(set(male_role_ids))
-    config[guild_key]["female_role_ids"] = sorted(set(female_role_ids))
-    save_mod_config(config)
-
-
-def clear_guild_gender_role_ids(guild_id: int) -> None:
-    config = load_mod_config()
-    guild_key = str(guild_id)
-    if guild_key not in config:
-        return
-    config[guild_key].pop("male_role_ids", None)
-    config[guild_key].pop("female_role_ids", None)
-    save_mod_config(config)
-
-
 def matches_bad_word(content: str) -> str | None:
     if not BAD_WORDS:
         return None
@@ -3477,138 +3096,6 @@ def _guild_week_key(guild_id: int) -> str:
     return f"{now.isocalendar().year}-W{now.isocalendar().week:02d}"
 
 
-def _default_user_engagement_state() -> dict[str, object]:
-    return {
-        "xp": 0,
-        "streak": 0,
-        "best_streak": 0,
-        "last_active_ts": 0.0,
-        "daily": {"day": "", "xp": 0},
-        "weekly": {"key": "", "points": 0},
-        "quest": {"day": "", "progress": {}, "completed": []},
-        "event_points": 0,
-    }
-
-
-def load_engagement_state() -> None:
-    global ENGAGEMENT_STATE, ENGAGEMENT_STATE_DIRTY
-    payload = read_json(ENGAGEMENT_STATE_FILE)
-    if not payload:
-        payload = {"guilds": {}}
-    if not isinstance(payload, dict):
-        payload = {"guilds": {}}
-    guilds = payload.get("guilds")
-    if not isinstance(guilds, dict):
-        guilds = {}
-    ENGAGEMENT_STATE = {"guilds": guilds}
-    ENGAGEMENT_STATE_DIRTY = False
-
-
-def _mark_engagement_dirty() -> None:
-    global ENGAGEMENT_STATE_DIRTY
-    ENGAGEMENT_STATE_DIRTY = True
-
-
-async def flush_engagement_state(force: bool = False) -> None:
-    global ENGAGEMENT_STATE_DIRTY
-    if not force and not ENGAGEMENT_STATE_DIRTY:
-        return
-    async with ENGAGEMENT_STATE_LOCK:
-        if not force and not ENGAGEMENT_STATE_DIRTY:
-            return
-        try:
-            persisted = write_json(ENGAGEMENT_STATE_FILE, ENGAGEMENT_STATE)
-            if persisted:
-                ENGAGEMENT_STATE_DIRTY = False
-        except Exception:
-            pass
-
-
-def _default_aicrush_state() -> dict[str, Any]:
-    return {"schema_version": 1, "guilds": {}}
-
-
-def _sanitize_aicrush_state(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        payload = {}
-    guilds = payload.get("guilds")
-    if not isinstance(guilds, dict):
-        guilds = {}
-    sanitized: dict[str, Any] = {"schema_version": 1, "guilds": {}}
-    for guild_key, raw_guild in guilds.items():
-        if not isinstance(raw_guild, dict):
-            continue
-        clean_guild = {
-            "channels": raw_guild.get("channels", {}) if isinstance(raw_guild.get("channels"), dict) else {},
-            "users": raw_guild.get("users", {}) if isinstance(raw_guild.get("users"), dict) else {},
-            "edges": raw_guild.get("edges", {}) if isinstance(raw_guild.get("edges"), dict) else {},
-            "meta": raw_guild.get("meta", {}) if isinstance(raw_guild.get("meta"), dict) else {},
-        }
-        sanitized["guilds"][str(guild_key)] = clean_guild
-    return sanitized
-
-
-def load_aicrush_state() -> None:
-    global AICRUSH_STATE, AICRUSH_STATE_DIRTY
-    payload = read_json(AICRUSH_STATE_FILE)
-    if not payload:
-        payload = _default_aicrush_state()
-    AICRUSH_STATE = _sanitize_aicrush_state(payload)
-    AICRUSH_STATE_DIRTY = False
-
-
-def get_aicrush_state() -> dict[str, Any]:
-    global AICRUSH_STATE
-    if not AICRUSH_STATE:
-        AICRUSH_STATE = _default_aicrush_state()
-        _mark_aicrush_dirty()
-    AICRUSH_STATE = _sanitize_aicrush_state(AICRUSH_STATE)
-    return AICRUSH_STATE
-
-
-def _mark_aicrush_dirty() -> None:
-    global AICRUSH_STATE_DIRTY
-    AICRUSH_STATE_DIRTY = True
-
-
-async def flush_aicrush_state(force: bool = False) -> None:
-    global AICRUSH_STATE_DIRTY
-    if not force and not AICRUSH_STATE_DIRTY:
-        return
-    async with AICRUSH_STATE_LOCK:
-        if not force and not AICRUSH_STATE_DIRTY:
-            return
-        try:
-            persisted = write_json(AICRUSH_STATE_FILE, AICRUSH_STATE)
-            if persisted:
-                AICRUSH_STATE_DIRTY = False
-        except Exception:
-            pass
-
-
-def get_guild_aicrush_state(guild_id: int) -> dict[str, Any]:
-    state = get_aicrush_state()
-    guilds = state.setdefault("guilds", {})
-    if not isinstance(guilds, dict):
-        guilds = {}
-        state["guilds"] = guilds
-    key = str(guild_id)
-    guild_state = guilds.get(key)
-    if not isinstance(guild_state, dict):
-        guild_state = {"channels": {}, "users": {}, "edges": {}, "meta": {}}
-        guilds[key] = guild_state
-        _mark_aicrush_dirty()
-    for field in ("channels", "users", "edges", "meta"):
-        if not isinstance(guild_state.get(field), dict):
-            guild_state[field] = {}
-    meta = guild_state["meta"]
-    meta.setdefault("messages_indexed", 0)
-    meta.setdefault("last_backfill_ts", 0.0)
-    meta.setdefault("last_incremental_ts", 0.0)
-    meta.setdefault("last_indexed_message_ts", 0.0)
-    return guild_state
-
-
 def _default_altfinder_state() -> dict[str, Any]:
     return {"schema_version": 1, "guilds": {}}
 
@@ -3657,7 +3144,7 @@ def _sanitize_altfinder_state(payload: Any) -> dict[str, Any]:
 
 def load_altfinder_state() -> None:
     global ALTFINDER_STATE, ALTFINDER_STATE_DIRTY
-    payload = read_json(ALTFINDER_STATE_FILE)
+    payload = read_state(ALTFINDER_STATE_KEY)
     if not payload:
         payload = _default_altfinder_state()
     ALTFINDER_STATE = _sanitize_altfinder_state(payload)
@@ -3686,7 +3173,7 @@ async def flush_altfinder_state(force: bool = False) -> None:
         if not force and not ALTFINDER_STATE_DIRTY:
             return
         try:
-            persisted = write_json(ALTFINDER_STATE_FILE, ALTFINDER_STATE)
+            persisted = write_state(ALTFINDER_STATE_KEY, ALTFINDER_STATE)
             if persisted:
                 ALTFINDER_STATE_DIRTY = False
         except Exception:
@@ -3789,7 +3276,7 @@ def _sanitize_socialintel_state(payload: Any) -> dict[str, Any]:
 
 def load_socialintel_state() -> None:
     global SOCIALINTEL_STATE, SOCIALINTEL_STATE_DIRTY
-    payload = read_json(SOCIALINTEL_STATE_FILE)
+    payload = read_state(SOCIALINTEL_STATE_KEY)
     if not payload:
         payload = _default_socialintel_state()
     SOCIALINTEL_STATE = _sanitize_socialintel_state(payload)
@@ -3818,7 +3305,7 @@ async def flush_socialintel_state(force: bool = False) -> None:
         if not force and not SOCIALINTEL_STATE_DIRTY:
             return
         try:
-            persisted = write_json(SOCIALINTEL_STATE_FILE, SOCIALINTEL_STATE)
+            persisted = write_state(SOCIALINTEL_STATE_KEY, SOCIALINTEL_STATE)
             if persisted:
                 SOCIALINTEL_STATE_DIRTY = False
         except Exception:
@@ -3847,232 +3334,6 @@ def get_guild_socialintel_state(guild_id: int) -> dict[str, Any]:
     meta.setdefault("last_indexed_message_ts", 0.0)
     meta.setdefault("last_proactive_ts", 0.0)
     return guild_state
-
-
-def get_guild_engagement_state(guild_id: int) -> dict[str, object]:
-    guilds = ENGAGEMENT_STATE.setdefault("guilds", {})
-    if not isinstance(guilds, dict):
-        guilds = {}
-        ENGAGEMENT_STATE["guilds"] = guilds
-    key = str(guild_id)
-    state = guilds.get(key)
-    if not isinstance(state, dict):
-        state = {"users": {}, "automation": {}}
-        guilds[key] = state
-        _mark_engagement_dirty()
-    state.setdefault("users", {})
-    state.setdefault("automation", {})
-    return state
-
-
-def get_user_engagement_state(guild_id: int, user_id: int) -> dict[str, object]:
-    guild_state = get_guild_engagement_state(guild_id)
-    users = guild_state.setdefault("users", {})
-    if not isinstance(users, dict):
-        users = {}
-        guild_state["users"] = users
-    key = str(user_id)
-    state = users.get(key)
-    if not isinstance(state, dict):
-        state = _default_user_engagement_state()
-        users[key] = state
-        _mark_engagement_dirty()
-    for field, default_value in _default_user_engagement_state().items():
-        if field not in state:
-            state[field] = default_value
-    return state
-
-
-def _pick_daily_quests(guild_id: int, day_key: str) -> list[dict[str, object]]:
-    pool = list(QUEST_LIBRARY)
-    if not pool:
-        return []
-    rng = random.Random(f"{guild_id}:{day_key}:quests")
-    desired = min(len(pool), max(1, QUEST_DAILY_COUNT))
-    return rng.sample(pool, desired)
-
-
-def get_user_daily_quests(guild_id: int, user_state: dict[str, object]) -> tuple[list[dict[str, object]], dict[str, int], set[str]]:
-    day_key = _guild_day_key(guild_id)
-    quest_state = user_state.get("quest")
-    if not isinstance(quest_state, dict):
-        quest_state = {"day": "", "progress": {}, "completed": []}
-        user_state["quest"] = quest_state
-    if quest_state.get("day") != day_key:
-        quest_state["day"] = day_key
-        quest_state["progress"] = {}
-        quest_state["completed"] = []
-        _mark_engagement_dirty()
-    progress_raw = quest_state.get("progress")
-    if not isinstance(progress_raw, dict):
-        progress_raw = {}
-        quest_state["progress"] = progress_raw
-    completed_raw = quest_state.get("completed")
-    if isinstance(completed_raw, list):
-        completed = {str(item) for item in completed_raw}
-    else:
-        completed = set()
-        quest_state["completed"] = []
-    progress: dict[str, int] = {}
-    for key, value in progress_raw.items():
-        try:
-            progress[str(key)] = max(0, int(value))
-        except (TypeError, ValueError):
-            continue
-    return _pick_daily_quests(guild_id, day_key), progress, completed
-
-
-def _update_streak(user_state: dict[str, object], guild_id: int, now_ts: float) -> None:
-    previous = float(user_state.get("last_active_ts", 0.0) or 0.0)
-    previous_day = ""
-    if previous > 0:
-        previous_day = datetime.fromtimestamp(previous, tz=timezone.utc).astimezone(
-            _safe_zoneinfo(get_guild_engagement_timezone(guild_id))
-        ).strftime("%Y-%m-%d")
-    current_day = _guild_day_key(guild_id)
-    streak = int(user_state.get("streak", 0))
-    if not previous_day:
-        streak = 1
-    elif previous_day != current_day:
-        delta_hours = max(0.0, (now_ts - previous) / 3600.0)
-        if delta_hours <= STREAK_GRACE_HOURS:
-            streak = max(1, streak + 1)
-        else:
-            streak = 1
-    user_state["streak"] = streak
-    user_state["best_streak"] = max(int(user_state.get("best_streak", 0)), streak)
-    user_state["last_active_ts"] = now_ts
-
-
-def grant_user_xp(
-    guild_id: int,
-    user_id: int,
-    xp_gain: int,
-    *,
-    apply_daily_cap: bool = True,
-    include_weekly: bool = True,
-) -> int:
-    if xp_gain <= 0:
-        return 0
-    user_state = get_user_engagement_state(guild_id, user_id)
-    day_key = _guild_day_key(guild_id)
-    daily = user_state.get("daily")
-    if not isinstance(daily, dict):
-        daily = {"day": day_key, "xp": 0}
-        user_state["daily"] = daily
-    if daily.get("day") != day_key:
-        daily["day"] = day_key
-        daily["xp"] = 0
-
-    gain = int(xp_gain)
-    if apply_daily_cap:
-        remaining = max(0, XP_DAILY_CAP - int(daily.get("xp", 0)))
-        gain = min(gain, remaining)
-    if gain <= 0:
-        return 0
-
-    user_state["xp"] = int(user_state.get("xp", 0)) + gain
-    daily["xp"] = int(daily.get("xp", 0)) + gain
-    if include_weekly:
-        weekly = user_state.get("weekly")
-        if not isinstance(weekly, dict):
-            weekly = {"key": "", "points": 0}
-            user_state["weekly"] = weekly
-        week_key = _guild_week_key(guild_id)
-        if weekly.get("key") != week_key:
-            weekly["key"] = week_key
-            weekly["points"] = 0
-        weekly["points"] = int(weekly.get("points", 0)) + gain
-    _mark_engagement_dirty()
-    return gain
-
-
-def _normalize_content_for_xp(text: str) -> str:
-    return " ".join(text.lower().split()).strip()
-
-
-def _quest_progress_for_message(message: discord.Message, content: str) -> dict[str, int]:
-    return {
-        "messages": 1,
-        "replies": 1 if message.reference is not None else 0,
-        "mentions": len([m for m in message.mentions if not m.bot]),
-        "threads": 1 if isinstance(message.channel, discord.Thread) else 0,
-        "long_msgs": 1 if len(content) >= 80 else 0,
-    }
-
-
-def apply_message_engagement_progress(message: discord.Message) -> tuple[int, int]:
-    if not ENGAGEMENT_ENABLED or message.guild is None:
-        return 0, 0
-    if not isinstance(message.author, discord.Member) or message.author.bot:
-        return 0, 0
-
-    content = message.clean_content.strip()
-    if not content or len(content) < XP_MIN_MESSAGE_CHARS:
-        return 0, 0
-    if message.content.startswith(PREFIX):
-        return 0, 0
-
-    key = (message.guild.id, message.author.id)
-    now_mono = time.monotonic()
-    normalized = _normalize_content_for_xp(content)
-    last = ENGAGEMENT_LAST_MESSAGE_CACHE.get(key)
-    if last is not None:
-        last_ts, last_content = last
-        if now_mono - last_ts < XP_MESSAGE_COOLDOWN_SECONDS:
-            return 0, 0
-        if normalized == last_content and now_mono - last_ts < XP_MESSAGE_COOLDOWN_SECONDS * 3:
-            return 0, 0
-    ENGAGEMENT_LAST_MESSAGE_CACHE[key] = (now_mono, normalized)
-
-    user_state = get_user_engagement_state(message.guild.id, message.author.id)
-    _update_streak(user_state, message.guild.id, time.time())
-
-    base_xp = 10
-    bonus = 0
-    if message.reference is not None:
-        bonus += 2
-    if isinstance(message.channel, discord.Thread):
-        bonus += 2
-    if message.mentions:
-        bonus += min(2, len([m for m in message.mentions if not m.bot]))
-    total_gain = base_xp + bonus
-
-    quest_bonus = 0
-    if get_guild_quest_mode_enabled(message.guild.id):
-        quests, progress, completed = get_user_daily_quests(message.guild.id, user_state)
-        delta = _quest_progress_for_message(message, content)
-        for metric, increment in delta.items():
-            if increment <= 0:
-                continue
-            progress[metric] = int(progress.get(metric, 0)) + increment
-        for quest in quests:
-            quest_id = str(quest.get("id", ""))
-            metric = str(quest.get("type", ""))
-            target = int(quest.get("target", 1))
-            reward = int(quest.get("reward", 0))
-            if not quest_id or metric not in progress:
-                continue
-            if quest_id in completed:
-                continue
-            if progress.get(metric, 0) >= target:
-                completed.add(quest_id)
-                quest_bonus += max(0, reward)
-        quest_state = user_state.setdefault("quest", {"day": _guild_day_key(message.guild.id), "progress": {}, "completed": []})
-        if isinstance(quest_state, dict):
-            quest_state["progress"] = progress
-            quest_state["completed"] = sorted(completed)
-            quest_state["day"] = _guild_day_key(message.guild.id)
-            _mark_engagement_dirty()
-
-    gained = grant_user_xp(
-        message.guild.id,
-        message.author.id,
-        total_gain + quest_bonus,
-        apply_daily_cap=True,
-        include_weekly=True,
-    )
-    return gained, quest_bonus
 
 
 def get_metric_for_user(
@@ -4148,58 +3409,6 @@ def _build_recap_from_window(entries: list[WindowMessage]) -> str:
         f"- Main topics: {top_topics}\n"
         "- Re-entry prompt: jump in with one opinion or one question."
     )
-
-
-def _event_type_prompt(event_type: str) -> tuple[str, set[str]]:
-    normalized = event_type.strip().lower()
-    if normalized == "trivia":
-        picked = random.choice(TRIVIA_PACK)
-        return str(picked["prompt"]), set(picked["answers"])
-    if normalized == "hottake":
-        topic = random.choice(HOTTAKE_TOPICS)
-        return f"Hot-take round: **{topic}**\nDrop your stance in one sharp line.", set()
-    if normalized == "caption":
-        return random.choice(CAPTION_PROMPTS), set()
-    raise ValueError("Unsupported event type.")
-
-
-async def finalize_event_session(guild: discord.Guild, *, reason: str = "timer") -> None:
-    session = EVENT_SESSIONS.pop(guild.id, None)
-    if not session:
-        return
-    channel = guild.get_channel(int(session.get("channel_id", 0)))
-    if not isinstance(channel, discord.TextChannel):
-        return
-    scores_raw = session.get("scores")
-    if not isinstance(scores_raw, dict) or not scores_raw:
-        await channel.send("Event ended. Not enough participation this round.")
-        return
-    scored = sorted(
-        ((int(user_id), int(points)) for user_id, points in scores_raw.items()),
-        key=lambda item: item[1],
-        reverse=True,
-    )
-    winner_id, winner_score = scored[0]
-    winner = guild.get_member(winner_id)
-
-    awarded_lines: list[str] = []
-    for user_id, points in scored[:12]:
-        bonus = min(40, max(4, points * 4))
-        granted = grant_user_xp(guild.id, user_id, bonus, apply_daily_cap=True, include_weekly=True)
-        if granted > 0:
-            state = get_user_engagement_state(guild.id, user_id)
-            state["event_points"] = int(state.get("event_points", 0)) + granted
-            _mark_engagement_dirty()
-            awarded_lines.append(f"<@{user_id}> +`{granted}` XP")
-
-    winner_text = winner.mention if winner else f"<@{winner_id}>"
-    scoreboard = "\n".join(f"{idx}. <@{uid}> - `{pts}` pts" for idx, (uid, pts) in enumerate(scored[:5], start=1))
-    await channel.send(
-        f"Event ended ({reason}). Winner: {winner_text} with `{winner_score}` points.\n"
-        f"Top scores:\n{scoreboard}\n\n"
-        f"XP awards:\n{chr(10).join(awarded_lines) if awarded_lines else 'No XP awarded (daily cap reached).'}"
-    )
-    await flush_engagement_state()
 
 
 def register_automod_strike(guild_id: int, user_id: int) -> tuple[int, int, bool]:
@@ -4328,122 +3537,6 @@ async def release_expired_heat_slowmodes() -> None:
         except discord.HTTPException:
             pass
         CHANNEL_HEAT_SLOWMODE_STATE.pop((guild_id, channel_id), None)
-
-
-MALE_ROLE_HINTS = {
-    "male",
-    "man",
-    "boy",
-    "he/him",
-    "he him",
-    "hehim",
-    "gentleman",
-    "king",
-    "men",
-    "masc",
-    "masculine",
-    "guy",
-    "guys",
-    "bro",
-    "bros",
-    "prince",
-    "mr",
-    "sir",
-    "him",
-}
-FEMALE_ROLE_HINTS = {
-    "female",
-    "woman",
-    "girl",
-    "she/her",
-    "she her",
-    "sheher",
-    "lady",
-    "queen",
-    "women",
-    "fem",
-    "femme",
-    "feminine",
-    "princess",
-    "miss",
-    "ms",
-    "madam",
-    "her",
-    "sis",
-    "girlie",
-    "girly",
-}
-
-
-def normalize_role_name_for_gender(name: str) -> str:
-    lowered = name.lower().strip()
-    normalized = unicodedata.normalize("NFKD", lowered)
-    without_marks = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    cleaned = re.sub(r"[^a-z0-9/+\s]", " ", without_marks)
-    compact = re.sub(r"\s+", " ", cleaned).strip()
-    return compact
-
-
-def hint_present_in_role_name(role_name: str, hint: str) -> bool:
-    normalized_hint = normalize_role_name_for_gender(hint)
-    if not normalized_hint:
-        return False
-    if " " in normalized_hint or "/" in normalized_hint:
-        return normalized_hint in role_name
-    tokens = set(role_name.split())
-    return normalized_hint in tokens
-
-
-def role_gender_hint(role: discord.Role, guild_id: int) -> str | None:
-    guild_male_ids, guild_female_ids = get_guild_gender_role_ids(guild_id)
-    if role.id in guild_male_ids:
-        return "male"
-    if role.id in guild_female_ids:
-        return "female"
-
-    role_name_raw = role.name.lower().strip()
-    role_name = normalize_role_name_for_gender(role.name)
-
-    female_symbols = ("â™€", "ðŸšº", "ðŸ‘§", "ðŸ‘©", "ðŸ©·", "ðŸŽ€", "ðŸ’–")
-    male_symbols = ("â™‚", "ðŸš¹", "ðŸ‘¦", "ðŸ‘¨", "ðŸ’™")
-
-    if any(sym in role_name_raw for sym in female_symbols):
-        return "female"
-    if any(sym in role_name_raw for sym in male_symbols):
-        return "male"
-
-    female_hints = FEMALE_ROLE_HINTS | EXTRA_FEMALE_ROLE_HINTS
-    male_hints = MALE_ROLE_HINTS | EXTRA_MALE_ROLE_HINTS
-
-    female_hit = any(hint_present_in_role_name(role_name, hint) for hint in female_hints)
-    male_hit = any(hint_present_in_role_name(role_name, hint) for hint in male_hints)
-    if female_hit and not male_hit:
-        return "female"
-    if male_hit and not female_hit:
-        return "male"
-    return None
-
-
-def detect_member_gender_from_roles(member: discord.Member) -> str | None:
-    guild_male_ids, guild_female_ids = get_guild_gender_role_ids(member.guild.id)
-    has_male_id = any(role.id in guild_male_ids for role in member.roles)
-    has_female_id = any(role.id in guild_female_ids for role in member.roles)
-    if has_male_id and not has_female_id:
-        return "male"
-    if has_female_id and not has_male_id:
-        return "female"
-    if has_male_id and has_female_id:
-        return None
-
-    sorted_roles = sorted(member.roles, key=lambda role: role.position, reverse=True)
-    guild_id = member.guild.id
-    for role in sorted_roles:
-        if role.is_default():
-            continue
-        hint = role_gender_hint(role, guild_id)
-        if hint is not None:
-            return hint
-    return None
 
 
 def append_with_char_budget(bucket: list[str], text: str, current_chars: int, max_chars: int) -> int:
@@ -5230,8 +4323,9 @@ async def handle_welcome_concierge_dm(message: discord.Message) -> bool:
     return True
 
 
-# AICrush implementation lives below. It maintains a persisted directed-affinity
-# index and ranks both likely crushes and likely admirers from that graph.
+# Small text helpers originally written for the old aicrush index. The
+# history-mining crush feature is gone (see crush_game.py); the alt-finder,
+# social stats and translation code still use these helpers.
 
 
 AICRUSH_ALIAS_STOP_WORDS = {
@@ -5260,64 +4354,6 @@ def _aicrush_is_valid_alias_token(token: str) -> bool:
     return token not in AICRUSH_ALIAS_STOP_WORDS
 
 
-def _build_member_aicrush_aliases(member: discord.Member) -> dict[str, list[str]]:
-    phrases: set[str] = set()
-    tokens: set[str] = set()
-    raw_names = [member.display_name, member.name]
-    for raw_name in raw_names:
-        normalized = normalize_aicrush_text(raw_name)
-        if not normalized:
-            continue
-        if len(normalized) >= 3 and normalized not in AICRUSH_ALIAS_STOP_WORDS:
-            phrases.add(normalized)
-        parts = [part for part in normalized.split() if _aicrush_is_valid_alias_token(part)]
-        tokens.update(parts)
-        if len(parts) >= 2:
-            merged = "".join(parts)
-            if len(merged) >= 4 and merged not in AICRUSH_ALIAS_STOP_WORDS:
-                phrases.add(merged)
-    return {"phrases": sorted(phrases), "tokens": sorted(tokens)}
-
-
-def get_guild_aicrush_alias_index(guild: discord.Guild) -> dict[str, Any]:
-    cached = AICRUSH_ALIAS_CACHE.get(guild.id)
-    now = time.monotonic()
-    if cached and now - cached[0] < 900:
-        return cached[1]
-
-    token_map: dict[str, set[int]] = defaultdict(set)
-    phrase_map: dict[str, set[int]] = defaultdict(set)
-    member_aliases: dict[int, dict[str, list[str]]] = {}
-    for member in guild.members:
-        if member.bot:
-            continue
-        aliases = _build_member_aicrush_aliases(member)
-        member_aliases[member.id] = aliases
-        for token in aliases["tokens"]:
-            token_map[token].add(member.id)
-        for phrase in aliases["phrases"]:
-            phrase_map[phrase].add(member.id)
-
-    index = {
-        "token_map": {token: sorted(ids) for token, ids in token_map.items()},
-        "phrase_map": {phrase: sorted(ids) for phrase, ids in phrase_map.items()},
-        "member_aliases": member_aliases,
-    }
-    AICRUSH_ALIAS_CACHE[guild.id] = (now, index)
-    return index
-
-
-def _aicrush_trim_counter_map(counter_map: dict[str, Any], limit: int) -> dict[str, Any]:
-    if len(counter_map) <= limit:
-        return counter_map
-    ordered = sorted(
-        counter_map.items(),
-        key=lambda item: float(item[1] or 0),
-        reverse=True,
-    )[:limit]
-    return {str(key): value for key, value in ordered}
-
-
 def _aicrush_append_unique_sample(bucket: list[str], text: str, limit: int) -> None:
     cleaned = " ".join(text.split()).strip()[:180]
     if not cleaned or cleaned in bucket:
@@ -5344,1136 +4380,6 @@ def _aicrush_resolve_reply_target_id(message: discord.Message) -> int | None:
     if cached is not None:
         return int(cached[0])
     return None
-
-
-def _aicrush_get_user_row(guild_state: dict[str, Any], member: discord.Member) -> dict[str, Any]:
-    users = guild_state.setdefault("users", {})
-    key = str(member.id)
-    row = users.get(key)
-    if not isinstance(row, dict):
-        row = {
-            "display_name": member.display_name,
-            "username": member.name,
-            "message_count": 0,
-            "last_message_ts": 0.0,
-            "topics": {},
-            "samples": [],
-            "aliases": {},
-        }
-        users[key] = row
-    row["display_name"] = member.display_name
-    row["username"] = member.name
-    if not isinstance(row.get("topics"), dict):
-        row["topics"] = {}
-    if not isinstance(row.get("samples"), list):
-        row["samples"] = []
-    row["aliases"] = _build_member_aicrush_aliases(member)
-    return row
-
-
-def _aicrush_update_user_profile(
-    guild_state: dict[str, Any],
-    member: discord.Member,
-    content: str,
-    created_ts: float,
-) -> None:
-    row = _aicrush_get_user_row(guild_state, member)
-    row["message_count"] = int(row.get("message_count", 0) or 0) + 1
-    row["last_message_ts"] = max(float(row.get("last_message_ts", 0.0) or 0.0), created_ts)
-    topics = row.get("topics", {})
-    if not isinstance(topics, dict):
-        topics = {}
-        row["topics"] = topics
-    for token in aicrush_tokenize(content)[:18]:
-        if not _aicrush_is_valid_alias_token(token):
-            continue
-        topics[token] = int(topics.get(token, 0) or 0) + 1
-    row["topics"] = _aicrush_trim_counter_map(topics, 32)
-    samples = row.get("samples", [])
-    if not isinstance(samples, list):
-        samples = []
-        row["samples"] = samples
-    _aicrush_append_unique_sample(samples, content, 10)
-
-
-def _aicrush_get_edge_row(
-    guild_state: dict[str, Any], source_id: int, target_id: int
-) -> dict[str, Any]:
-    edges = guild_state.setdefault("edges", {})
-    source_key = str(source_id)
-    source_edges = edges.get(source_key)
-    if not isinstance(source_edges, dict):
-        source_edges = {}
-        edges[source_key] = source_edges
-    target_key = str(target_id)
-    row = source_edges.get(target_key)
-    if not isinstance(row, dict):
-        row = {
-            "score": 0.0,
-            "mention_count": 0,
-            "reply_count": 0,
-            "name_hit_score": 0.0,
-            "copresence_score": 0.0,
-            "touch_count": 0,
-            "last_ts": 0.0,
-            "channels": {},
-            "samples": [],
-        }
-        source_edges[target_key] = row
-    if not isinstance(row.get("channels"), dict):
-        row["channels"] = {}
-    if not isinstance(row.get("samples"), list):
-        row["samples"] = []
-    return row
-
-
-def _aicrush_update_edge(
-    guild_state: dict[str, Any],
-    source_id: int,
-    target_id: int,
-    *,
-    score: float,
-    kind: str,
-    created_ts: float,
-    channel_id: int,
-    sample_text: str,
-) -> None:
-    if source_id == target_id or score <= 0:
-        return
-    row = _aicrush_get_edge_row(guild_state, source_id, target_id)
-    row["score"] = round(float(row.get("score", 0.0) or 0.0) + score, 4)
-    row["touch_count"] = int(row.get("touch_count", 0) or 0) + 1
-    row["last_ts"] = max(float(row.get("last_ts", 0.0) or 0.0), created_ts)
-    channels = row.get("channels", {})
-    channel_key = str(channel_id)
-    channels[channel_key] = int(channels.get(channel_key, 0) or 0) + 1
-    row["channels"] = _aicrush_trim_counter_map(channels, 8)
-    if kind == "mention":
-        row["mention_count"] = int(row.get("mention_count", 0) or 0) + 1
-    elif kind == "reply":
-        row["reply_count"] = int(row.get("reply_count", 0) or 0) + 1
-    elif kind == "name_hit":
-        row["name_hit_score"] = round(float(row.get("name_hit_score", 0.0) or 0.0) + score, 4)
-    elif kind == "copresence":
-        row["copresence_score"] = round(float(row.get("copresence_score", 0.0) or 0.0) + score, 4)
-    samples = row.get("samples", [])
-    if not isinstance(samples, list):
-        samples = []
-        row["samples"] = samples
-    _aicrush_append_unique_sample(samples, sample_text, 6)
-
-
-def _aicrush_extract_name_hit_targets(
-    guild: discord.Guild,
-    author_id: int,
-    content: str,
-    *,
-    direct_target_ids: set[int],
-) -> dict[int, float]:
-    if not content:
-        return {}
-    alias_index = get_guild_aicrush_alias_index(guild)
-    token_map = alias_index.get("token_map", {})
-    phrase_map = alias_index.get("phrase_map", {})
-    token_hits: dict[int, float] = defaultdict(float)
-    tokens = set(aicrush_tokenize(content))
-    for token in tokens:
-        candidate_ids = token_map.get(token)
-        if not isinstance(candidate_ids, list) or not candidate_ids or len(candidate_ids) > 2:
-            continue
-        for candidate_id in candidate_ids:
-            if candidate_id == author_id or candidate_id in direct_target_ids:
-                continue
-            token_hits[int(candidate_id)] += 0.35 if len(candidate_ids) == 1 else 0.18
-
-    padded = f" {content} "
-    for phrase, candidate_ids in phrase_map.items():
-        if not isinstance(candidate_ids, list) or not candidate_ids or len(candidate_ids) > 2:
-            continue
-        if len(phrase) < 4:
-            continue
-        if f" {phrase} " not in padded and phrase not in padded:
-            continue
-        for candidate_id in candidate_ids:
-            if candidate_id == author_id or candidate_id in direct_target_ids:
-                continue
-            token_hits[int(candidate_id)] += 0.75 if len(candidate_ids) == 1 else 0.4
-    return {
-        candidate_id: round(score, 4)
-        for candidate_id, score in token_hits.items()
-        if score >= 0.35
-    }
-
-
-def _aicrush_track_recent_channel_author(
-    guild_id: int,
-    channel_id: int,
-    author_id: int,
-    created_ts: float,
-) -> list[int]:
-    key = (guild_id, channel_id)
-    queue = AICRUSH_CHANNEL_RECENT_AUTHORS[key]
-    while queue and created_ts - queue[0][0] > AICRUSH_CHANNEL_RECENT_WINDOW_SECONDS:
-        queue.popleft()
-    others = {other_author for _, other_author in queue if other_author != author_id}
-    queue.append((created_ts, author_id))
-    return list(others)
-
-
-def _aicrush_invalidate_result_cache(guild_id: int, user_ids: set[int]) -> None:
-    if not user_ids:
-        return
-    for cache_key in list(AICRUSH_RESULT_CACHE.keys()):
-        if cache_key[0] == guild_id and cache_key[1] in user_ids:
-            AICRUSH_RESULT_CACHE.pop(cache_key, None)
-
-
-def index_aicrush_message(message: discord.Message, *, backfill: bool = False) -> set[int]:
-    if message.guild is None or message.author.bot:
-        return set()
-    member = message.author if isinstance(message.author, discord.Member) else None
-    if member is None:
-        return set()
-    content = message.clean_content.strip()
-    if not content and not message.attachments:
-        return set()
-    if not content and message.attachments:
-        content = "[attachment]"
-
-    created_ts = message.created_at.timestamp()
-    guild_state = get_guild_aicrush_state(message.guild.id)
-    meta = guild_state.setdefault("meta", {})
-    channel_state = guild_state.setdefault("channels", {}).setdefault(str(message.channel.id), {})
-    channel_state["latest_message_id"] = max(
-        int(channel_state.get("latest_message_id", 0) or 0),
-        int(message.id),
-    )
-    existing_earliest = int(channel_state.get("earliest_message_id", 0) or 0)
-    channel_state["earliest_message_id"] = (
-        int(message.id)
-        if existing_earliest <= 0
-        else min(existing_earliest, int(message.id))
-    )
-    channel_state["last_message_ts"] = max(
-        float(channel_state.get("last_message_ts", 0.0) or 0.0),
-        created_ts,
-    )
-    if backfill:
-        meta["last_backfill_ts"] = time.time()
-    else:
-        meta["last_incremental_ts"] = time.time()
-    meta["last_indexed_message_ts"] = max(
-        float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-        created_ts,
-    )
-    meta["messages_indexed"] = int(meta.get("messages_indexed", 0) or 0) + 1
-
-    _aicrush_update_user_profile(guild_state, member, content, created_ts)
-    direct_target_ids = {
-        int(mentioned.id)
-        for mentioned in message.mentions
-        if not mentioned.bot and mentioned.id != member.id
-    }
-    reply_target_id = _aicrush_resolve_reply_target_id(message)
-    impacted_ids: set[int] = {member.id}
-
-    _aicrush_remember_message_author(int(message.id), int(member.id), created_ts)
-
-    recent_others = _aicrush_track_recent_channel_author(
-        message.guild.id,
-        message.channel.id,
-        member.id,
-        created_ts,
-    )
-    for other_id in recent_others[:10]:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            other_id,
-            score=0.08,
-            kind="copresence",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(other_id)
-
-    for target_id in direct_target_ids:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            target_id,
-            score=2.0,
-            kind="mention",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(target_id)
-
-    if reply_target_id is not None and reply_target_id != member.id:
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            reply_target_id,
-            score=2.8,
-            kind="reply",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(reply_target_id)
-
-    normalized_content = normalize_aicrush_text(content)
-    for target_id, hit_score in _aicrush_extract_name_hit_targets(
-        message.guild,
-        member.id,
-        normalized_content,
-        direct_target_ids=direct_target_ids,
-    ).items():
-        _aicrush_update_edge(
-            guild_state,
-            member.id,
-            target_id,
-            score=hit_score,
-            kind="name_hit",
-            created_ts=created_ts,
-            channel_id=message.channel.id,
-            sample_text=content,
-        )
-        impacted_ids.add(target_id)
-
-    _mark_aicrush_dirty()
-    _aicrush_invalidate_result_cache(message.guild.id, impacted_ids)
-    return impacted_ids
-
-
-async def run_aicrush_backfill(
-    guild: discord.Guild,
-    *,
-    message_budget: int | None = None,
-    time_budget_seconds: float | None = None,
-) -> dict[str, Any]:
-    guild_state = get_guild_aicrush_state(guild.id)
-    channels = get_readable_text_channels(guild)
-    if AICRUSH_MAX_CHANNELS > 0:
-        channels = channels[:AICRUSH_MAX_CHANNELS]
-    channel_rows = guild_state.setdefault("channels", {})
-    for channel in channels:
-        channel_rows.setdefault(
-            str(channel.id),
-            {
-                "latest_message_id": 0,
-                "earliest_message_id": 0,
-                "last_message_ts": 0.0,
-                "before_message_id": 0,
-                "fully_scanned": False,
-                "last_backfill_ts": 0.0,
-            },
-        )
-
-    budget_remaining = max(200, int(message_budget or AICRUSH_BACKFILL_MESSAGE_BUDGET))
-    end_time = time.monotonic() + float(
-        time_budget_seconds or AICRUSH_BACKFILL_TIME_BUDGET_SECONDS
-    )
-    fetched_messages: list[discord.Message] = []
-    touched_channel_ids: set[int] = set()
-    backfill_passes = 0
-    total_fetched = 0
-
-    while budget_remaining > 0 and time.monotonic() < end_time:
-        backfill_passes += 1
-        progress_this_pass = 0
-        channel_priority = sorted(
-            channels,
-            key=lambda channel: (
-                1 if bool(channel_rows.get(str(channel.id), {}).get("fully_scanned")) else 0,
-                float(channel_rows.get(str(channel.id), {}).get("last_backfill_ts", 0.0) or 0.0),
-            ),
-        )
-        for channel in channel_priority:
-            if budget_remaining <= 0 or time.monotonic() >= end_time:
-                break
-            row = channel_rows.setdefault(str(channel.id), {})
-            if bool(row.get("fully_scanned")):
-                continue
-            per_channel_limit = min(max(50, AICRUSH_SCAN_PER_CHANNEL), budget_remaining)
-            history_kwargs: dict[str, Any] = {"limit": per_channel_limit}
-            before_message_id = int(row.get("before_message_id", 0) or 0)
-            if before_message_id <= 0:
-                before_message_id = int(row.get("earliest_message_id", 0) or 0)
-            if before_message_id > 0:
-                history_kwargs["before"] = discord.Object(id=before_message_id)
-            batch: list[discord.Message] = []
-            try:
-                async for msg in channel.history(**history_kwargs):
-                    if not msg.author.bot:
-                        batch.append(msg)
-            except (discord.Forbidden, discord.HTTPException):
-                continue
-            row["last_backfill_ts"] = time.time()
-            if not batch:
-                row["fully_scanned"] = True
-                continue
-            oldest_id = min(int(msg.id) for msg in batch)
-            row["before_message_id"] = oldest_id
-            row["earliest_message_id"] = (
-                oldest_id
-                if int(row.get("earliest_message_id", 0) or 0) <= 0
-                else min(int(row.get("earliest_message_id", 0) or 0), oldest_id)
-            )
-            if len(batch) < per_channel_limit:
-                row["fully_scanned"] = True
-            fetched_messages.extend(batch)
-            budget_remaining -= len(batch)
-            progress_this_pass += len(batch)
-            total_fetched += len(batch)
-            touched_channel_ids.add(channel.id)
-            if (
-                AICRUSH_SCAN_PAUSE_EVERY > 0
-                and AICRUSH_SCAN_PAUSE_SECONDS > 0
-                and total_fetched % AICRUSH_SCAN_PAUSE_EVERY < len(batch)
-            ):
-                await asyncio.sleep(AICRUSH_SCAN_PAUSE_SECONDS)
-        if progress_this_pass <= 0:
-            break
-
-    fetched_messages.sort(key=lambda msg: (msg.created_at.timestamp(), int(msg.id)))
-    touched_user_ids: set[int] = set()
-    for msg in fetched_messages:
-        touched_user_ids.update(index_aicrush_message(msg, backfill=True))
-
-    channels_total = len(channels)
-    fully_scanned = sum(
-        1
-        for row in channel_rows.values()
-        if isinstance(row, dict) and bool(row.get("fully_scanned"))
-    )
-    meta = guild_state.setdefault("meta", {})
-    meta["last_backfill_ts"] = time.time()
-    _mark_aicrush_dirty()
-    _aicrush_invalidate_result_cache(guild.id, touched_user_ids)
-    return {
-        "scanned_messages": len(fetched_messages),
-        "channels_considered": channels_total,
-        "channels_touched": len(touched_channel_ids),
-        "channels_fully_scanned": fully_scanned,
-        "messages_indexed": int(meta.get("messages_indexed", 0) or 0),
-        "passes": backfill_passes,
-    }
-
-
-def _aicrush_edge_total_score(edge: dict[str, Any] | None) -> float:
-    if not isinstance(edge, dict):
-        return 0.0
-    return max(0.0, float(edge.get("score", 0.0) or 0.0))
-
-
-def _aicrush_topic_similarity(
-    left_topics: dict[str, int],
-    right_topics: dict[str, int],
-) -> float:
-    if not left_topics or not right_topics:
-        return 0.0
-    overlap = set(left_topics).intersection(right_topics)
-    if not overlap:
-        return 0.0
-    numerator = sum(min(int(left_topics[key]), int(right_topics[key])) for key in overlap)
-    denominator = max(
-        1,
-        sum(int(left_topics[key]) for key in left_topics)
-        + sum(int(right_topics[key]) for key in right_topics),
-    )
-    return round((2.0 * numerator) / denominator, 4)
-
-
-def _aicrush_merge_samples(*sample_groups: list[str], limit: int) -> list[str]:
-    merged: list[str] = []
-    for group in sample_groups:
-        for sample in group:
-            _aicrush_append_unique_sample(merged, sample, limit)
-    return merged[:limit]
-
-
-def _aicrush_merge_ranked_channel_ids(*channel_maps: dict[str, Any], limit: int) -> list[int]:
-    merged: Counter[int] = Counter()
-    for channel_map in channel_maps:
-        if not isinstance(channel_map, dict):
-            continue
-        for channel_key, raw_count in channel_map.items():
-            try:
-                channel_id = int(channel_key)
-                count = max(0, int(raw_count or 0))
-            except (TypeError, ValueError):
-                continue
-            if channel_id > 0 and count > 0:
-                merged[channel_id] += count
-    return [channel_id for channel_id, _ in merged.most_common(max(1, limit))]
-
-
-@dataclass
-class AICrushContext:
-    target_message_count: int
-    scanned_messages: int
-    target_topics: list[str]
-    outgoing_affinity: dict[int, float]
-    incoming_affinity: dict[int, float]
-    name_hit_affinity: dict[int, float]
-    reverse_name_hit_affinity: dict[int, float]
-    candidate_samples: dict[int, list[str]]
-    target_samples: list[str]
-    scan_coverage: dict[str, Any]
-    data_freshness_ts: float
-    outbound_counts: dict[int, int]
-    inbound_counts: dict[int, int]
-    topic_overlap: dict[int, float]
-    candidate_evidence: dict[int, dict[str, Any]]
-
-
-async def collect_aicrush_interactions(
-    guild: discord.Guild, target_user_id: int
-) -> "AICrushContext":
-    guild_state = get_guild_aicrush_state(guild.id)
-    users = guild_state.get("users", {})
-    edges = guild_state.get("edges", {})
-    target_row = users.get(str(target_user_id), {}) if isinstance(users, dict) else {}
-    target_topics_raw = target_row.get("topics", {}) if isinstance(target_row, dict) else {}
-    if not isinstance(target_topics_raw, dict):
-        target_topics_raw = {}
-    target_samples = target_row.get("samples", []) if isinstance(target_row, dict) else []
-    if not isinstance(target_samples, list):
-        target_samples = []
-
-    outgoing_edges = edges.get(str(target_user_id), {}) if isinstance(edges, dict) else {}
-    if not isinstance(outgoing_edges, dict):
-        outgoing_edges = {}
-
-    outgoing_affinity: dict[int, float] = {}
-    incoming_affinity: dict[int, float] = {}
-    name_hit_affinity: dict[int, float] = {}
-    reverse_name_hit_affinity: dict[int, float] = {}
-    candidate_samples: dict[int, list[str]] = {}
-    outbound_counts: dict[int, int] = {}
-    inbound_counts: dict[int, int] = {}
-    topic_overlap: dict[int, float] = {}
-    candidate_evidence: dict[int, dict[str, Any]] = {}
-    candidate_ids: set[int] = set()
-
-    for target_key, edge in outgoing_edges.items():
-        if not isinstance(edge, dict):
-            continue
-        try:
-            candidate_id = int(target_key)
-        except (TypeError, ValueError):
-            continue
-        if candidate_id == target_user_id:
-            continue
-        outgoing_affinity[candidate_id] = _aicrush_edge_total_score(edge)
-        name_hit_affinity[candidate_id] = float(edge.get("name_hit_score", 0.0) or 0.0)
-        outbound_counts[candidate_id] = int(edge.get("touch_count", 0) or 0)
-        candidate_ids.add(candidate_id)
-
-    if isinstance(edges, dict):
-        for source_key, source_edges in edges.items():
-            if not isinstance(source_edges, dict):
-                continue
-            edge = source_edges.get(str(target_user_id))
-            if not isinstance(edge, dict):
-                continue
-            try:
-                source_id = int(source_key)
-            except (TypeError, ValueError):
-                continue
-            if source_id == target_user_id:
-                continue
-            incoming_affinity[source_id] = _aicrush_edge_total_score(edge)
-            reverse_name_hit_affinity[source_id] = float(edge.get("name_hit_score", 0.0) or 0.0)
-            inbound_counts[source_id] = int(edge.get("touch_count", 0) or 0)
-            candidate_ids.add(source_id)
-
-    for candidate_id in candidate_ids:
-        candidate_row = users.get(str(candidate_id), {}) if isinstance(users, dict) else {}
-        candidate_topics = candidate_row.get("topics", {}) if isinstance(candidate_row, dict) else {}
-        if not isinstance(candidate_topics, dict):
-            candidate_topics = {}
-        topic_overlap[candidate_id] = _aicrush_topic_similarity(target_topics_raw, candidate_topics)
-        out_edge = outgoing_edges.get(str(candidate_id), {}) if isinstance(outgoing_edges, dict) else {}
-        in_edge = (
-            edges.get(str(candidate_id), {}).get(str(target_user_id), {})
-            if isinstance(edges, dict) and isinstance(edges.get(str(candidate_id)), dict)
-            else {}
-        )
-        candidate_samples[candidate_id] = _aicrush_merge_samples(
-            out_edge.get("samples", []) if isinstance(out_edge, dict) else [],
-            in_edge.get("samples", []) if isinstance(in_edge, dict) else [],
-            candidate_row.get("samples", []) if isinstance(candidate_row, dict) else [],
-            limit=8,
-        )
-        candidate_evidence[candidate_id] = {
-            "outgoing_mentions": int(out_edge.get("mention_count", 0) or 0)
-            if isinstance(out_edge, dict)
-            else 0,
-            "incoming_mentions": int(in_edge.get("mention_count", 0) or 0)
-            if isinstance(in_edge, dict)
-            else 0,
-            "outgoing_replies": int(out_edge.get("reply_count", 0) or 0)
-            if isinstance(out_edge, dict)
-            else 0,
-            "incoming_replies": int(in_edge.get("reply_count", 0) or 0)
-            if isinstance(in_edge, dict)
-            else 0,
-            "outgoing_copresence": float(out_edge.get("copresence_score", 0.0) or 0.0)
-            if isinstance(out_edge, dict)
-            else 0.0,
-            "incoming_copresence": float(in_edge.get("copresence_score", 0.0) or 0.0)
-            if isinstance(in_edge, dict)
-            else 0.0,
-            "outgoing_last_ts": float(out_edge.get("last_ts", 0.0) or 0.0)
-            if isinstance(out_edge, dict)
-            else 0.0,
-            "incoming_last_ts": float(in_edge.get("last_ts", 0.0) or 0.0)
-            if isinstance(in_edge, dict)
-            else 0.0,
-            "channel_ids": _aicrush_merge_ranked_channel_ids(
-                out_edge.get("channels", {}) if isinstance(out_edge, dict) else {},
-                in_edge.get("channels", {}) if isinstance(in_edge, dict) else {},
-                limit=4,
-            ),
-        }
-
-    channels = guild_state.get("channels", {})
-    channels_total = len(channels) if isinstance(channels, dict) else 0
-    channels_fully_scanned = 0
-    if isinstance(channels, dict):
-        channels_fully_scanned = sum(
-            1
-            for row in channels.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_state.get("meta", {})
-    freshness_ts = max(
-        float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-        float(meta.get("last_backfill_ts", 0.0) or 0.0),
-    )
-    return AICrushContext(
-        target_message_count=int(target_row.get("message_count", 0) or 0) if isinstance(target_row, dict) else 0,
-        scanned_messages=int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
-        target_topics=[
-            topic
-            for topic, _ in sorted(
-                target_topics_raw.items(), key=lambda item: int(item[1]), reverse=True
-            )[:8]
-        ],
-        outgoing_affinity=outgoing_affinity,
-        incoming_affinity=incoming_affinity,
-        name_hit_affinity=name_hit_affinity,
-        reverse_name_hit_affinity=reverse_name_hit_affinity,
-        candidate_samples=candidate_samples,
-        target_samples=target_samples[:10],
-        scan_coverage={
-            "channels_total": channels_total,
-            "channels_fully_scanned": channels_fully_scanned,
-            "messages_indexed": int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
-        },
-        data_freshness_ts=freshness_ts,
-        outbound_counts=outbound_counts,
-        inbound_counts=inbound_counts,
-        topic_overlap=topic_overlap,
-        candidate_evidence=candidate_evidence,
-    )
-
-
-def aicrush_recency_weight(reference_ts: float, event_ts: float) -> float:
-    age_hours = max(0.0, (reference_ts - event_ts) / 3600)
-    return max(0.25, pow(0.965, age_hours))
-
-
-def _aicrush_gender_compatibility_bonus(
-    target_gender: str | None, candidate_gender: str | None
-) -> float:
-    if target_gender is None or candidate_gender is None:
-        return 0.0
-    if target_gender != candidate_gender:
-        return 0.7
-    return -0.15
-
-
-def _aicrush_confidence_from_pool(candidates: list[dict[str, Any]]) -> tuple[float, str]:
-    if not candidates:
-        return 0.0, "none"
-    top = float(candidates[0].get("heuristic_score", 0.0))
-    second = float(candidates[1].get("heuristic_score", 0.0)) if len(candidates) > 1 else 0.0
-    dominance = top / max(0.1, top + second)
-    evidence = min(1.0, float(candidates[0].get("evidence_density", 0.0)))
-    confidence = max(0.08, min(0.97, (dominance * 0.55) + (evidence * 0.45)))
-    if confidence >= 0.8:
-        band = "high"
-    elif confidence >= 0.58:
-        band = "medium"
-    else:
-        band = "low"
-    return confidence, band
-
-
-async def build_aicrush_directional_candidate_pool(
-    guild: discord.Guild,
-    target_member: discord.Member,
-    context: "AICrushContext",
-    *,
-    direction: Literal["crush", "admirer"],
-    limit: int = 8,
-) -> tuple[list[dict[str, Any]], str | None]:
-    target_gender = detect_member_gender_from_roles(target_member)
-    expected_gender = None
-    if target_gender == "male":
-        expected_gender = "female"
-    elif target_gender == "female":
-        expected_gender = "male"
-
-    candidate_ids = set(context.outgoing_affinity).union(context.incoming_affinity)
-    ranked: list[dict[str, Any]] = []
-    for candidate_id in candidate_ids:
-        if candidate_id == target_member.id:
-            continue
-        candidate = guild.get_member(candidate_id)
-        if candidate is None:
-            try:
-                candidate = await guild.fetch_member(candidate_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                continue
-        if candidate.bot:
-            continue
-
-        out_score = float(context.outgoing_affinity.get(candidate_id, 0.0))
-        in_score = float(context.incoming_affinity.get(candidate_id, 0.0))
-        name_score = float(context.name_hit_affinity.get(candidate_id, 0.0))
-        reverse_name_score = float(context.reverse_name_hit_affinity.get(candidate_id, 0.0))
-        overlap_score = float(context.topic_overlap.get(candidate_id, 0.0))
-        reciprocal_score = min(out_score, in_score)
-        outgoing_touches = int(context.outbound_counts.get(candidate_id, 0))
-        incoming_touches = int(context.inbound_counts.get(candidate_id, 0))
-        touch_volume = outgoing_touches + incoming_touches
-        evidence = context.candidate_evidence.get(candidate_id, {})
-        outgoing_mentions = int(evidence.get("outgoing_mentions", 0) or 0)
-        incoming_mentions = int(evidence.get("incoming_mentions", 0) or 0)
-        outgoing_replies = int(evidence.get("outgoing_replies", 0) or 0)
-        incoming_replies = int(evidence.get("incoming_replies", 0) or 0)
-        outgoing_copresence = float(evidence.get("outgoing_copresence", 0.0) or 0.0)
-        incoming_copresence = float(evidence.get("incoming_copresence", 0.0) or 0.0)
-        recent_signal_ts = max(
-            float(evidence.get("outgoing_last_ts", 0.0) or 0.0),
-            float(evidence.get("incoming_last_ts", 0.0) or 0.0),
-        )
-        recency_bonus = (
-            aicrush_recency_weight(max(context.data_freshness_ts, time.time()), recent_signal_ts)
-            if recent_signal_ts > 0
-            else 0.25
-        )
-        candidate_gender = detect_member_gender_from_roles(candidate)
-        preferred_gender_match = (
-            expected_gender is not None
-            and candidate_gender is not None
-            and candidate_gender == expected_gender
-        )
-        gender_bonus = _aicrush_gender_compatibility_bonus(target_gender, candidate_gender)
-        if direction == "crush":
-            direction_score = out_score
-            heuristic_score = (
-                out_score * 1.18
-                + in_score * 0.28
-                + reciprocal_score * 0.92
-                + name_score * 0.75
-                + overlap_score * 1.45
-                + min(1.5, touch_volume * 0.08)
-                + min(0.9, outgoing_replies * 0.09)
-                + min(0.45, outgoing_mentions * 0.05)
-                + min(0.4, outgoing_copresence * 0.35)
-                + recency_bonus * 0.45
-                + gender_bonus
-            )
-        else:
-            direction_score = in_score
-            heuristic_score = (
-                in_score * 1.24
-                + out_score * 0.18
-                + reciprocal_score * 0.88
-                + reverse_name_score * 0.85
-                + overlap_score * 1.25
-                + min(1.4, touch_volume * 0.07)
-                + min(0.9, incoming_replies * 0.1)
-                + min(0.45, incoming_mentions * 0.05)
-                + min(0.4, incoming_copresence * 0.35)
-                + recency_bonus * 0.45
-                + gender_bonus * 0.8
-            )
-        evidence_density = min(
-            1.0,
-            (
-                direction_score
-                + reciprocal_score
-                + name_score
-                + reverse_name_score
-                + (touch_volume * 0.14)
-                + (overlap_score * 2.4)
-                + ((outgoing_mentions + incoming_mentions) * 0.1)
-                + ((outgoing_replies + incoming_replies) * 0.12)
-                + (recency_bonus * 0.85)
-            ) / 9.0,
-        )
-        ranked.append(
-            {
-                "member": candidate,
-                "direction": direction,
-                "direction_score": round(direction_score, 4),
-                "heuristic_score": round(heuristic_score, 4),
-                "outgoing_score": round(out_score, 4),
-                "incoming_score": round(in_score, 4),
-                "name_score": round(name_score, 4),
-                "reverse_name_score": round(reverse_name_score, 4),
-                "topic_overlap": round(overlap_score, 4),
-                "reciprocal_score": round(reciprocal_score, 4),
-                "outgoing": outgoing_touches,
-                "incoming": incoming_touches,
-                "touch_volume": touch_volume,
-                "evidence_density": round(evidence_density, 4),
-                "candidate_gender": candidate_gender,
-                "preferred_gender_match": preferred_gender_match,
-                "samples": context.candidate_samples.get(candidate_id, []),
-                "outgoing_mentions": outgoing_mentions,
-                "incoming_mentions": incoming_mentions,
-                "outgoing_replies": outgoing_replies,
-                "incoming_replies": incoming_replies,
-                "outgoing_copresence": round(outgoing_copresence, 4),
-                "incoming_copresence": round(incoming_copresence, 4),
-                "recency_bonus": round(recency_bonus, 4),
-                "channel_ids": evidence.get("channel_ids", []),
-            }
-        )
-
-    ranked = [
-        row
-        for row in ranked
-        if float(row.get("direction_score", 0.0)) > 0
-        or float(row.get("heuristic_score", 0.0)) > 0.75
-    ]
-    ranked.sort(
-        key=lambda row: (
-            -float(row.get("heuristic_score", 0.0)),
-            -float(row.get("direction_score", 0.0)),
-            -float(row.get("evidence_density", 0.0)),
-        )
-    )
-    return ranked[: max(1, limit)], target_gender
-
-
-def _aicrush_rank_schema() -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "aicrush_pick",
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "picked_user_id": {"type": "integer"},
-                    "confidence": {"type": "number"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["picked_user_id", "confidence", "reason"],
-                "additionalProperties": False,
-            },
-        },
-    }
-
-
-async def rerank_aicrush_candidates_with_ai(
-    target_member: discord.Member,
-    *,
-    target_gender: str | None,
-    context: "AICrushContext",
-    candidates: list[dict[str, Any]],
-    direction: Literal["crush", "admirer"],
-) -> tuple[int | None, str, float]:
-    if len(candidates) < 2:
-        return None, "", 0.0
-
-    allowed_ids = {
-        int(row["member"].id)
-        for row in candidates
-        if isinstance(row.get("member"), discord.Member)
-    }
-    if len(allowed_ids) < 2:
-        return None, "", 0.0
-
-    target_para = lines_to_paragraph(
-        context.target_samples,
-        int(AICRUSH_MAX_CONTEXT_CHARS * 0.32),
-    )
-    candidate_chunks: list[str] = []
-    for row in candidates[:7]:
-        candidate = row.get("member")
-        if not isinstance(candidate, discord.Member):
-            continue
-        cid = int(candidate.id)
-        candidate_para = lines_to_paragraph(
-            row.get("samples", []),
-            int(AICRUSH_MAX_CONTEXT_CHARS * 0.14),
-        )
-        candidate_chunks.append(
-            (
-                f"- user_id: {cid}\n"
-                f"  name: {candidate.display_name}\n"
-                f"  direction: {direction}\n"
-                f"  heuristic_score: {float(row.get('heuristic_score', 0.0)):.3f}\n"
-                f"  direction_score: {float(row.get('direction_score', 0.0)):.3f}\n"
-                f"  outgoing_score: {float(row.get('outgoing_score', 0.0)):.3f}\n"
-                f"  incoming_score: {float(row.get('incoming_score', 0.0)):.3f}\n"
-                f"  name_score: {float(row.get('name_score', 0.0)):.3f}\n"
-                f"  reverse_name_score: {float(row.get('reverse_name_score', 0.0)):.3f}\n"
-                f"  topic_overlap: {float(row.get('topic_overlap', 0.0)):.3f}\n"
-                f"  evidence_density: {float(row.get('evidence_density', 0.0)):.3f}\n"
-                f"  candidate_context: {candidate_para or '(limited)'}"
-            )
-        )
-    if len(candidate_chunks) < 2:
-        return None, "", 0.0
-
-    direction_instruction = (
-        "Pick who the target member most likely has a crush on."
-        if direction == "crush"
-        else "Pick who most likely has a crush on the target member."
-    )
-    prompt = (
-        "Rank a playful Discord crush candidate from evidence only.\n"
-        f"{direction_instruction}\n"
-        "Use replies, mentions, plain-text name references, mutuality, and topic overlap.\n"
-        "Treat gender hint only as a soft boost. Do not force it.\n"
-        "Return only the required JSON fields.\n\n"
-        f"Target member: {target_member.display_name}\n"
-        f"Target gender hint: {target_gender or 'unknown'}\n"
-        f"Target topics: {', '.join(context.target_topics) or 'limited'}\n"
-        f"Target samples: {target_para or '(limited)'}\n\n"
-        "Candidates:\n"
-        + "\n".join(candidate_chunks)
-    )
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are an evidence-based ranking assistant for a Discord relationship inference feature. "
-                "Be conservative, prefer interaction evidence over speculation, and avoid certainty claims."
-            ),
-        },
-        {"role": "user", "content": prompt},
-    ]
-
-    payload: dict[str, Any] | None = None
-    if GROQ_API_KEY:
-        try:
-            raw = await request_groq_completion(
-                messages,
-                max_tokens=180,
-                temperature=0.1,
-                model_override=AICRUSH_RANK_MODEL or None,
-                fallback_models=AICRUSH_FALLBACK_MODELS,
-                response_format=_aicrush_rank_schema(),
-                include_fallback_notice=False,
-            )
-            payload = _extract_first_json_object(raw)
-        except Exception:
-            payload = None
-    if payload is None:
-        try:
-            raw = await request_ai_completion(
-                messages,
-                max_tokens=180,
-                temperature=0.15,
-                policy_key=f"aicrush_ranker_{direction}",
-                model_override=(AICRUSH_RANK_MODEL or None) if AI_PROVIDER == "groq" else None,
-                fallback_models=AICRUSH_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-                include_fallback_notice=False,
-            )
-        except Exception:
-            return None, "", 0.0
-        payload = _extract_first_json_object(raw)
-    if not isinstance(payload, dict):
-        return None, "", 0.0
-
-    try:
-        picked_id = int(payload.get("picked_user_id"))
-    except (TypeError, ValueError):
-        return None, "", 0.0
-    if picked_id not in allowed_ids:
-        return None, "", 0.0
-    try:
-        confidence = max(0.0, min(1.0, float(payload.get("confidence", 0.0) or 0.0)))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    reason = " ".join(str(payload.get("reason", "")).split()).strip()[:260]
-    return picked_id, reason, confidence
-
-
-def _aicrush_pick_row(
-    candidates: list[dict[str, Any]],
-    picked_id: int | None,
-) -> dict[str, Any] | None:
-    if not candidates:
-        return None
-    if picked_id is None:
-        return candidates[0]
-    for row in candidates:
-        member = row.get("member")
-        if isinstance(member, discord.Member) and int(member.id) == picked_id:
-            return row
-    return candidates[0]
-
-
-def _aicrush_direction_summary(label: str, row: dict[str, Any] | None) -> str:
-    if row is None:
-        return f"{label}: no clear signal yet"
-    member = row.get("member")
-    if not isinstance(member, discord.Member):
-        return f"{label}: unresolved"
-    return (
-        f"{label}: {member.display_name} | out `{float(row.get('outgoing_score', 0.0)):.2f}` | "
-        f"in `{float(row.get('incoming_score', 0.0)):.2f}` | name `{float(row.get('name_score', 0.0) or row.get('reverse_name_score', 0.0)):.2f}`"
-    )
-
-
-def _aicrush_channel_names(guild: discord.Guild, channel_ids: list[int], limit: int = 3) -> str:
-    names: list[str] = []
-    for raw_channel_id in channel_ids[: max(1, limit)]:
-        try:
-            channel_id = int(raw_channel_id)
-        except (TypeError, ValueError):
-            continue
-        channel = guild.get_channel(channel_id)
-        if isinstance(channel, (discord.TextChannel, discord.Thread)):
-            names.append(f"#{channel.name}")
-    return ", ".join(names) if names else "cross-channel"
-
-
-def _aicrush_sample_texture(samples: list[str], limit: int = 2) -> str:
-    texture: list[str] = []
-    for raw_sample in samples[: max(1, limit)]:
-        cleaned = " ".join(str(raw_sample).split()).strip()
-        if not cleaned:
-            continue
-        if len(cleaned) > 90:
-            cleaned = cleaned[:87].rstrip() + "..."
-        quoted = f"\"{cleaned}\""
-        if quoted not in texture:
-            texture.append(quoted)
-    return " | ".join(texture) if texture else "limited sample text"
-
-
-def _aicrush_direction_evidence_line(
-    target_member: discord.Member,
-    *,
-    label: str,
-    row: dict[str, Any] | None,
-) -> str:
-    if row is None:
-        return f"{label}: no concentrated directional signal yet."
-    member = row.get("member")
-    if not isinstance(member, discord.Member):
-        return f"{label}: unresolved candidate."
-    if label == "Likely crush":
-        replies = int(row.get("outgoing_replies", 0) or 0)
-        mentions = int(row.get("outgoing_mentions", 0) or 0)
-        name_hits = float(row.get("name_score", 0.0) or 0.0)
-        actor_text = f"{target_member.display_name} -> {member.display_name}"
-    else:
-        replies = int(row.get("incoming_replies", 0) or 0)
-        mentions = int(row.get("incoming_mentions", 0) or 0)
-        name_hits = float(row.get("reverse_name_score", 0.0) or 0.0)
-        actor_text = f"{member.display_name} -> {target_member.display_name}"
-    return (
-        f"{label}: {actor_text} | replies `{replies}` | mentions `{mentions}` | "
-        f"name hits `{name_hits:.2f}` | topic overlap `{float(row.get('topic_overlap', 0.0)):.2f}` | "
-        f"mutual traffic `{int(row.get('touch_volume', 0) or 0)}` | "
-        f"shared channels `{_aicrush_channel_names(target_member.guild, row.get('channel_ids', []))}`."
-    )
-
-
-async def build_aicrush_pair_explanation(
-    target_member: discord.Member,
-    *,
-    crush_row: dict[str, Any] | None,
-    admirer_row: dict[str, Any] | None,
-    context: "AICrushContext",
-    crush_confidence: float,
-    admirer_confidence: float,
-) -> str:
-    target_topics = ", ".join(context.target_topics[:6]) or "limited topic evidence"
-    target_texture = _aicrush_sample_texture(context.target_samples, limit=2)
-    crush_texture = _aicrush_sample_texture(
-        crush_row.get("samples", []) if isinstance(crush_row, dict) else [],
-        limit=2,
-    )
-    admirer_texture = _aicrush_sample_texture(
-        admirer_row.get("samples", []) if isinstance(admirer_row, dict) else [],
-        limit=2,
-    )
-    local_reason = "\n".join(
-        [
-            _aicrush_direction_evidence_line(
-                target_member,
-                label="Likely crush",
-                row=crush_row,
-            ),
-            _aicrush_direction_evidence_line(
-                target_member,
-                label="Likely admirer",
-                row=admirer_row,
-            ),
-            f"Target chat themes: {target_topics}.",
-            f"Target sample texture: {target_texture}.",
-            f"Candidate sample texture: crush {crush_texture}; admirer {admirer_texture}.",
-        ]
-    )
-    if not GROQ_API_KEY and not is_ai_configured():
-        return local_reason
-
-    prompt = (
-        "Rewrite the evidence summary into a detailed Discord crush explanation.\n"
-        "Keep it to 4-6 short lines, evidence-first, fun-only, no explicit content, and no certainty claims.\n"
-        "Do not invent facts. Reuse the supplied signals, channels, themes, and sample texture.\n"
-        "Mention uncertainty if the evidence feels sparse.\n"
-        f"Target: {target_member.display_name}\n"
-        f"Crush confidence: {crush_confidence:.2f}\n"
-        f"Admirer confidence: {admirer_confidence:.2f}\n"
-        "Evidence summary:\n"
-        f"{local_reason}"
-    )
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You write evidence-based Discord feature copy. Keep it playful but grounded in the supplied chat evidence, "
-                "avoid harsh claims, and mention uncertainty when evidence is sparse."
-            ),
-        },
-        {"role": "user", "content": prompt},
-    ]
-    try:
-        if GROQ_API_KEY:
-            return await request_groq_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.45,
-                model_override=AICRUSH_EXPLAIN_MODEL or None,
-                fallback_models=AICRUSH_FALLBACK_MODELS,
-            )
-        return await request_ai_completion(
-            messages,
-            max_tokens=220,
-            temperature=0.45,
-            policy_key="aicrush_explain",
-            model_override=(AICRUSH_EXPLAIN_MODEL or None) if AI_PROVIDER == "groq" else None,
-            fallback_models=AICRUSH_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-        )
-    except Exception:
-        return local_reason
 
 
 def _altfinder_name_aliases(display_name: str, username: str) -> dict[str, list[str]]:
@@ -7512,6 +5418,7 @@ async def rerank_altfinder_candidates_with_ai(
                 fallback_models=ALTFINDER_FALLBACK_MODELS,
                 response_format=_altfinder_rank_schema(),
                 include_fallback_notice=False,
+                feature="altfinder_rank",
             )
         else:
             raw = await request_ai_completion(
@@ -7784,6 +5691,7 @@ async def build_altfinder_investigation_summary(
                 model_override=ALTFINDER_EXPLAIN_MODEL or None,
                 fallback_models=ALTFINDER_FALLBACK_MODELS,
                 include_fallback_notice=False,
+                feature="altfinder_explain",
             )
         return await request_ai_completion(
             messages,
@@ -8587,6 +6495,7 @@ async def rerank_socialintel_duo_candidates_with_ai(
                 fallback_models=SOCIALINTEL_FALLBACK_MODELS,
                 response_format=_socialintel_rank_schema("socialintel_duo_rank"),
                 include_fallback_notice=False,
+                feature="socialintel_duo_rank",
             )
         else:
             raw = await request_ai_completion(
@@ -10683,576 +8592,11 @@ async def send_server_info_embed(channel: discord.abc.Messageable, guild: discor
     await channel.send(embed=embed)
 
 
-def normalize_leaderboard_mode(raw: str | None) -> Literal["daily", "weekly", "alltime"]:
-    normalized = (raw or "alltime").strip().lower()
-    if normalized in {"day", "today", "daily"}:
-        return "daily"
-    if normalized in {"week", "weekly"}:
-        return "weekly"
-    return "alltime"
-
-
 def _resolve_member_display(guild: discord.Guild, user_id: int) -> str:
     member = guild.get_member(user_id)
     if member is not None:
         return member.display_name
     return f"User {user_id}"
-
-
-def build_leaderboard_rows(
-    guild: discord.Guild,
-    mode: Literal["daily", "weekly", "alltime"],
-    *,
-    limit: int = 10,
-) -> list[tuple[int, str, int]]:
-    guild_state = get_guild_engagement_state(guild.id)
-    users = guild_state.get("users")
-    if not isinstance(users, dict):
-        return []
-    day_key = _guild_day_key(guild.id)
-    week_key = _guild_week_key(guild.id)
-    rows: list[tuple[int, str, int]] = []
-    for raw_user_id, state in users.items():
-        if not isinstance(state, dict):
-            continue
-        try:
-            user_id = int(raw_user_id)
-        except (TypeError, ValueError):
-            continue
-        score = get_metric_for_user(state, mode, day_key=day_key, week_key=week_key)
-        if score <= 0:
-            continue
-        rows.append((user_id, _resolve_member_display(guild, user_id), score))
-    rows.sort(key=lambda item: item[2], reverse=True)
-    return rows[: max(1, limit)]
-
-
-def get_user_rank_position(guild: discord.Guild, user_id: int, mode: Literal["daily", "weekly", "alltime"]) -> tuple[int, int]:
-    guild_state = get_guild_engagement_state(guild.id)
-    users = guild_state.get("users")
-    if not isinstance(users, dict):
-        return 0, 0
-    day_key = _guild_day_key(guild.id)
-    week_key = _guild_week_key(guild.id)
-    scored: list[tuple[int, int]] = []
-    for raw_user_id, state in users.items():
-        if not isinstance(state, dict):
-            continue
-        try:
-            uid = int(raw_user_id)
-        except (TypeError, ValueError):
-            continue
-        value = get_metric_for_user(state, mode, day_key=day_key, week_key=week_key)
-        if value <= 0:
-            continue
-        scored.append((uid, value))
-    if not scored:
-        return 0, 0
-    scored.sort(key=lambda item: item[1], reverse=True)
-    for idx, (uid, _) in enumerate(scored, start=1):
-        if uid == user_id:
-            return idx, len(scored)
-    return 0, len(scored)
-
-
-def get_user_quest_view(guild_id: int, user_id: int) -> tuple[str, list[str], int, int]:
-    user_state = get_user_engagement_state(guild_id, user_id)
-    quests, progress, completed = get_user_daily_quests(guild_id, user_state)
-    lines: list[str] = []
-    completed_count = 0
-    total_reward = 0
-    for quest in quests:
-        quest_id = str(quest.get("id", ""))
-        metric = str(quest.get("type", ""))
-        target = int(quest.get("target", 1))
-        reward = int(quest.get("reward", 0))
-        current = int(progress.get(metric, 0))
-        done = quest_id in completed
-        if done:
-            completed_count += 1
-            total_reward += reward
-        marker = "âœ…" if done else "â–«ï¸"
-        lines.append(
-            f"{marker} {quest.get('name', quest_id)} - `{current}/{target}` (+{reward} XP)"
-        )
-    return _guild_day_key(guild_id), lines, completed_count, total_reward
-
-
-def get_rank_snapshot(guild_id: int, user_id: int) -> dict[str, int]:
-    state = get_user_engagement_state(guild_id, user_id)
-    daily = state.get("daily", {})
-    weekly = state.get("weekly", {})
-    return {
-        "xp": int(state.get("xp", 0)),
-        "streak": int(state.get("streak", 0)),
-        "best_streak": int(state.get("best_streak", 0)),
-        "daily_xp": int(daily.get("xp", 0)) if isinstance(daily, dict) and daily.get("day") == _guild_day_key(guild_id) else 0,
-        "weekly_points": int(weekly.get("points", 0)) if isinstance(weekly, dict) and weekly.get("key") == _guild_week_key(guild_id) else 0,
-        "event_points": int(state.get("event_points", 0)),
-    }
-
-
-async def process_event_message(message: discord.Message) -> None:
-    session = EVENT_SESSIONS.get(message.guild.id)
-    if not session:
-        return
-    if int(session.get("channel_id", 0)) != message.channel.id:
-        return
-    if message.author.bot:
-        return
-    if message.content.startswith(PREFIX):
-        return
-
-    cooldown_key = (message.guild.id, message.author.id)
-    now = time.monotonic()
-    last = EVENT_MESSAGE_COOLDOWNS.get(cooldown_key, 0.0)
-    if now - last < 12:
-        return
-    EVENT_MESSAGE_COOLDOWNS[cooldown_key] = now
-
-    scores = session.setdefault("scores", {})
-    if not isinstance(scores, dict):
-        scores = {}
-        session["scores"] = scores
-
-    user_key = str(message.author.id)
-    points = int(scores.get(user_key, 0))
-    event_type = str(session.get("type", "hottake"))
-    gained = 1
-    if event_type == "trivia":
-        answers = session.get("answers")
-        normalized = _normalize_content_for_xp(message.content)
-        if isinstance(answers, set) and any(answer in normalized for answer in answers):
-            gained = 3
-        else:
-            gained = 1
-    scores[user_key] = min(14, points + gained)
-    _mark_engagement_dirty()
-
-
-def _default_business_user_state() -> dict[str, Any]:
-    return {
-        "cash": float(BUSINESS_STARTER_CASH),
-        "portfolio": {},
-        "commodity_portfolio": {},
-        "crypto_portfolio": {},
-        "properties": [],
-        "business_ids": [],
-        "loans": [],
-        "daily": {"day": "", "streak": 0},
-        "income_total": 0.0,
-        "weekly_income": 0.0,
-        "weekly_realized_gains_short": 0.0,
-        "weekly_realized_gains_long": 0.0,
-        "tax_liability": 0.0,
-        "taxes_paid_total": 0.0,
-        "realized_pnl": {},
-        "salary_tier": 1,
-        "credit_score": 650,
-        "last_networth": float(BUSINESS_STARTER_CASH),
-        "cooldowns": {},
-        "flags": {"trade_limited": False},
-        "frozen": False,
-        "created_ts": time.time(),
-    }
-
-
-def _default_stock_catalog() -> dict[str, dict[str, Any]]:
-    stocks: dict[str, dict[str, Any]] = {}
-    selected = BUSINESS_SYMBOL_POOL[: max(6, min(BUSINESS_STOCK_COUNT, len(BUSINESS_SYMBOL_POOL)))]
-    for idx, (symbol, name, sector) in enumerate(selected):
-        base_price = round(85 + (idx * 11.7) + random.uniform(-14, 18), 2)
-        stocks[symbol] = {
-            "symbol": symbol,
-            "name": name,
-            "sector": sector,
-            "price": max(8.0, base_price),
-            "volatility": round(0.010 + random.random() * 0.02, 4),
-            "trend": round(random.uniform(-0.004, 0.004), 4),
-            "history": [max(8.0, base_price)],
-        }
-    return stocks
-
-
-def _default_commodity_catalog() -> dict[str, dict[str, Any]]:
-    assets: dict[str, dict[str, Any]] = {}
-    for symbol, name, sector, base_price, base_vol in BUSINESS_COMMODITY_POOL:
-        price = round(base_price * random.uniform(0.90, 1.12), 2)
-        assets[symbol] = {
-            "symbol": symbol,
-            "name": name,
-            "sector": sector,
-            "price": max(1.0, price),
-            "volatility": round(max(0.006, base_vol + random.uniform(-0.003, 0.004)), 4),
-            "trend": round(random.uniform(-0.0035, 0.0035), 4),
-            "history": [max(1.0, price)],
-        }
-    return assets
-
-
-def _default_crypto_catalog() -> dict[str, dict[str, Any]]:
-    assets: dict[str, dict[str, Any]] = {}
-    for symbol, name, base_price, base_vol in BUSINESS_CRYPTO_POOL:
-        price = round(base_price * random.uniform(0.78, 1.25), 2)
-        assets[symbol] = {
-            "symbol": symbol,
-            "name": name,
-            "sector": "crypto",
-            "price": max(0.5, price),
-            "volatility": round(max(0.018, base_vol + random.uniform(-0.01, 0.015)), 4),
-            "trend": round(random.uniform(-0.01, 0.01), 4),
-            "history": [max(0.5, price)],
-        }
-    return assets
-
-
-def _default_business_profiles() -> dict[str, dict[str, float]]:
-    return {
-        "restaurant": {"revenue": 2600.0, "payroll": 320.0, "maintenance": 190.0, "expand_cost": 7800.0},
-        "tech": {"revenue": 3300.0, "payroll": 420.0, "maintenance": 220.0, "expand_cost": 9200.0},
-        "retail": {"revenue": 2400.0, "payroll": 280.0, "maintenance": 170.0, "expand_cost": 7000.0},
-        "studio": {"revenue": 2100.0, "payroll": 250.0, "maintenance": 160.0, "expand_cost": 6400.0},
-        "logistics": {"revenue": 3600.0, "payroll": 540.0, "maintenance": 260.0, "expand_cost": 10400.0},
-        "farm": {"revenue": 1900.0, "payroll": 220.0, "maintenance": 140.0, "expand_cost": 5900.0},
-    }
-
-
-def _default_income_tax_brackets() -> list[dict[str, Any]]:
-    return [
-        {"up_to": 5000.0, "rate": 0.00},
-        {"up_to": 25000.0, "rate": 0.08},
-        {"up_to": 80000.0, "rate": 0.15},
-        {"up_to": 200000.0, "rate": 0.24},
-        {"up_to": None, "rate": 0.32},
-    ]
-
-
-def _default_plot_catalog() -> dict[str, dict[str, Any]]:
-    zones: list[tuple[str, int, float]] = [
-        ("urban", 12, 76000.0),
-        ("suburban", 12, 46000.0),
-        ("rural", 12, 23000.0),
-    ]
-    plots: dict[str, dict[str, Any]] = {}
-    index = 1
-    for zone, count, base in zones:
-        for _ in range(count):
-            plot_id = f"P{index:03d}"
-            price = round(base * random.uniform(0.85, 1.18), 2)
-            plots[plot_id] = {
-                "id": plot_id,
-                "zone": zone,
-                "base_price": price,
-                "owner_id": None,
-                "tier": 0,
-                "listed_price": None,
-                "auction_lock": None,
-            }
-            index += 1
-    return plots
-
-
-def _default_business_state() -> dict[str, Any]:
-    return {
-        "schema_version": int(BUSINESS_SCHEMA_VERSION),
-        "users": {},
-        "market": {
-            "stocks": _default_stock_catalog(),
-            "history": [],
-            "active_event": None,
-            "last_news": "Markets opened steady.",
-        },
-        "commodities": {
-            "assets": _default_commodity_catalog(),
-            "history": [],
-            "last_news": "Commodity desk opened steady.",
-        },
-        "crypto": {
-            "assets": _default_crypto_catalog(),
-            "history": [],
-            "last_news": "Crypto book opened volatile.",
-        },
-        "real_estate": {
-            "plots": _default_plot_catalog(),
-            "listed_properties": {},
-        },
-        "businesses": {
-            "profiles": _default_business_profiles(),
-            "registry": {},
-        },
-        "auctions": {"active": {}},
-        "trades": {"open": {}},
-        "ledger": [],
-        "tax": {
-            "income_tax_enabled": bool(BUSINESS_INCOME_TAX_ENABLED),
-            "income_brackets": _default_income_tax_brackets(),
-            "capital_gains_short_rate": float(BUSINESS_CAPITAL_GAINS_SHORT_RATE),
-            "capital_gains_long_rate": float(BUSINESS_CAPITAL_GAINS_LONG_RATE),
-            "last_weekly_cycle_key": "",
-        },
-        "credit": {
-            "min_score": 500,
-            "max_score": 850,
-        },
-        "market_halts": {
-            "assets": {},
-            "market": {"remaining_ticks": 0, "reason": "", "triggered_ts": 0.0},
-            "last_index_value": 0.0,
-        },
-        "governance": {
-            "transaction_fee_rate": float(BUSINESS_TRANSACTION_FEE_RATE),
-            "property_tax_rate": float(BUSINESS_PROPERTY_TAX_RATE),
-            "property_maintenance_rate": float(BUSINESS_PROPERTY_MAINTENANCE_RATE),
-            "market_paused": False,
-            "frozen_users": [],
-        },
-        "meta": {
-            "next_ids": {
-                "tx": 1,
-                "loan": 1,
-                "trade": 1,
-                "auction": 1,
-                "biz": 1,
-            },
-            "last_tick_hour_key": "",
-            "last_market_tick_key": "",
-            "last_world_event_tick_key": "",
-            "last_weekly_cycle_key": "",
-            "last_tick_ts": 0.0,
-            "event_count_day_key": "",
-            "event_count_today": 0,
-        },
-    }
-
-
-def _sanitize_business_state(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        payload = {}
-    base = _default_business_state()
-    for key in (
-        "schema_version",
-        "users",
-        "market",
-        "commodities",
-        "crypto",
-        "real_estate",
-        "businesses",
-        "auctions",
-        "trades",
-        "ledger",
-        "tax",
-        "credit",
-        "market_halts",
-        "governance",
-        "meta",
-    ):
-        if key not in payload:
-            payload[key] = base[key]
-
-    if not isinstance(payload["users"], dict):
-        payload["users"] = {}
-    if not isinstance(payload["market"], dict):
-        payload["market"] = base["market"]
-    if not isinstance(payload["market"].get("stocks"), dict) or not payload["market"]["stocks"]:
-        payload["market"]["stocks"] = base["market"]["stocks"]
-    if not isinstance(payload["market"].get("history"), list):
-        payload["market"]["history"] = []
-    if not isinstance(payload["commodities"], dict):
-        payload["commodities"] = base["commodities"]
-    if not isinstance(payload["commodities"].get("assets"), dict) or not payload["commodities"]["assets"]:
-        payload["commodities"]["assets"] = base["commodities"]["assets"]
-    if not isinstance(payload["commodities"].get("history"), list):
-        payload["commodities"]["history"] = []
-    if not isinstance(payload["crypto"], dict):
-        payload["crypto"] = base["crypto"]
-    if not isinstance(payload["crypto"].get("assets"), dict) or not payload["crypto"]["assets"]:
-        payload["crypto"]["assets"] = base["crypto"]["assets"]
-    if not isinstance(payload["crypto"].get("history"), list):
-        payload["crypto"]["history"] = []
-    if not isinstance(payload["real_estate"], dict):
-        payload["real_estate"] = base["real_estate"]
-    if not isinstance(payload["real_estate"].get("plots"), dict) or not payload["real_estate"]["plots"]:
-        payload["real_estate"]["plots"] = base["real_estate"]["plots"]
-    if not isinstance(payload["real_estate"].get("listed_properties"), dict):
-        payload["real_estate"]["listed_properties"] = {}
-    if not isinstance(payload["businesses"], dict):
-        payload["businesses"] = base["businesses"]
-    if not isinstance(payload["businesses"].get("profiles"), dict):
-        payload["businesses"]["profiles"] = base["businesses"]["profiles"]
-    if not isinstance(payload["businesses"].get("registry"), dict):
-        payload["businesses"]["registry"] = {}
-    if not isinstance(payload["auctions"], dict):
-        payload["auctions"] = {"active": {}}
-    if not isinstance(payload["auctions"].get("active"), dict):
-        payload["auctions"]["active"] = {}
-    if not isinstance(payload["trades"], dict):
-        payload["trades"] = {"open": {}}
-    if not isinstance(payload["trades"].get("open"), dict):
-        payload["trades"]["open"] = {}
-    if not isinstance(payload["ledger"], list):
-        payload["ledger"] = []
-    if not isinstance(payload["tax"], dict):
-        payload["tax"] = base["tax"]
-    if not isinstance(payload["tax"].get("income_brackets"), list):
-        payload["tax"]["income_brackets"] = base["tax"]["income_brackets"]
-    if not isinstance(payload["credit"], dict):
-        payload["credit"] = base["credit"]
-    for key, default_value in base["credit"].items():
-        if key not in payload["credit"]:
-            payload["credit"][key] = default_value
-    if not isinstance(payload["market_halts"], dict):
-        payload["market_halts"] = base["market_halts"]
-    if not isinstance(payload["market_halts"].get("assets"), dict):
-        payload["market_halts"]["assets"] = {}
-    if not isinstance(payload["market_halts"].get("market"), dict):
-        payload["market_halts"]["market"] = base["market_halts"]["market"]
-    if "last_index_value" not in payload["market_halts"]:
-        payload["market_halts"]["last_index_value"] = 0.0
-    if not isinstance(payload["governance"], dict):
-        payload["governance"] = base["governance"]
-    governance = payload["governance"]
-    for key, default_value in base["governance"].items():
-        if key not in governance:
-            governance[key] = default_value
-    if not isinstance(governance.get("frozen_users"), list):
-        governance["frozen_users"] = []
-    if not isinstance(payload["meta"], dict):
-        payload["meta"] = base["meta"]
-    meta = payload["meta"]
-    if not isinstance(meta.get("next_ids"), dict):
-        meta["next_ids"] = base["meta"]["next_ids"]
-    for key, default_value in base["meta"]["next_ids"].items():
-        if key not in meta["next_ids"]:
-            meta["next_ids"][key] = default_value
-    if "last_tick_hour_key" not in meta:
-        meta["last_tick_hour_key"] = ""
-    if "last_market_tick_key" not in meta:
-        meta["last_market_tick_key"] = ""
-    if "last_world_event_tick_key" not in meta:
-        meta["last_world_event_tick_key"] = ""
-    if "last_weekly_cycle_key" not in meta:
-        meta["last_weekly_cycle_key"] = ""
-    if "last_tick_ts" not in meta:
-        meta["last_tick_ts"] = 0.0
-    if "event_count_day_key" not in meta:
-        meta["event_count_day_key"] = ""
-    if "event_count_today" not in meta:
-        meta["event_count_today"] = 0
-
-    defaults = _default_business_user_state()
-    for user_key, user in list(payload["users"].items()):
-        if not isinstance(user, dict):
-            payload["users"][user_key] = _default_business_user_state()
-            continue
-        for field, default_value in defaults.items():
-            if field not in user:
-                user[field] = default_value
-        if not isinstance(user.get("portfolio"), dict):
-            user["portfolio"] = {}
-        if not isinstance(user.get("commodity_portfolio"), dict):
-            user["commodity_portfolio"] = {}
-        if not isinstance(user.get("crypto_portfolio"), dict):
-            user["crypto_portfolio"] = {}
-        if not isinstance(user.get("properties"), list):
-            user["properties"] = []
-        if not isinstance(user.get("business_ids"), list):
-            user["business_ids"] = []
-        if not isinstance(user.get("loans"), list):
-            user["loans"] = []
-        if not isinstance(user.get("daily"), dict):
-            user["daily"] = {"day": "", "streak": 0}
-        if not isinstance(user.get("flags"), dict):
-            user["flags"] = {"trade_limited": False}
-        if not isinstance(user.get("cooldowns"), dict):
-            user["cooldowns"] = {}
-        if not isinstance(user.get("realized_pnl"), dict):
-            user["realized_pnl"] = {}
-        user["credit_score"] = int(max(500, min(850, int(user.get("credit_score", 650) or 650))))
-
-    try:
-        current_schema = int(payload.get("schema_version", 1) or 1)
-    except (TypeError, ValueError):
-        current_schema = 1
-    payload["schema_version"] = int(max(BUSINESS_SCHEMA_VERSION, current_schema))
-    return payload
-
-
-def load_business_state() -> None:
-    global BUSINESS_STATE, BUSINESS_STATE_DIRTY
-    payload = read_json(BUSINESS_STATE_FILE)
-    BUSINESS_STATE = _sanitize_business_state(payload)
-    BUSINESS_STATE_DIRTY = False
-
-
-def _mark_business_dirty() -> None:
-    global BUSINESS_STATE_DIRTY
-    BUSINESS_STATE_DIRTY = True
-
-
-async def flush_business_state(force: bool = False) -> None:
-    global BUSINESS_STATE_DIRTY
-    if not force and not BUSINESS_STATE_DIRTY:
-        return
-    async with BUSINESS_STATE_LOCK:
-        if not force and not BUSINESS_STATE_DIRTY:
-            return
-        try:
-            persisted = write_json(BUSINESS_STATE_FILE, BUSINESS_STATE)
-            if persisted:
-                BUSINESS_STATE_DIRTY = False
-        except Exception:
-            pass
-
-
-def get_business_state() -> dict[str, Any]:
-    global BUSINESS_STATE
-    if not BUSINESS_STATE:
-        BUSINESS_STATE = _default_business_state()
-        _mark_business_dirty()
-    BUSINESS_STATE = _sanitize_business_state(BUSINESS_STATE)
-    return BUSINESS_STATE
-
-
-def _business_next_id(namespace: str) -> str:
-    state = get_business_state()
-    meta = state["meta"]["next_ids"]
-    current = int(meta.get(namespace, 1))
-    meta[namespace] = current + 1
-    _mark_business_dirty()
-    prefix = {
-        "tx": "TX",
-        "loan": "LN",
-        "trade": "TRD",
-        "auction": "AUC",
-        "biz": "BIZ",
-    }.get(namespace, "ID")
-    return f"{prefix}-{current:06d}"
-
-
-def _business_money(value: float) -> str:
-    return f"{value:,.0f}"
-
-
-def _business_now_ts() -> float:
-    return time.time()
-
-
-def _business_hour_key() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d-%H")
-
-
-def _business_clamp_float(value: float, low: float, high: float) -> float:
-    return max(low, min(high, float(value)))
-
-
-def _business_get_ai_dynamic(state: dict[str, Any] | None = None) -> dict[str, Any]:
-    root = state or get_business_state()
-    governance = root.get("governance", {})
-    dynamic = governance.get("ai_dynamic", {})
-    if not isinstance(dynamic, dict):
-        dynamic = {}
-        governance["ai_dynamic"] = dynamic
-    return dynamic
 
 
 def _extract_first_json_object(raw_text: str) -> dict[str, Any] | None:
@@ -11270,1771 +8614,6 @@ def _extract_first_json_object(raw_text: str) -> dict[str, Any] | None:
     if not isinstance(payload, dict):
         return None
     return payload
-
-
-def _build_business_local_tip(user_id: int) -> str:
-    user = _business_get_user(user_id)
-    cash = float(user.get("cash", 0.0))
-    debt = _business_debt_total(user)
-    stock_value = _business_portfolio_value(user)
-    property_value = _business_property_value(user)
-    if debt > max(5000.0, cash * 0.8):
-        return "Advisor: prioritize debt repayment this cycle; keep at least 20% cash buffer before new buys."
-    if cash < max(5000.0, (stock_value + property_value) * 0.08):
-        return "Advisor: you're asset-heavy with low liquidity. Hold a stronger cash buffer before upgrading properties."
-    if property_value <= 0 and stock_value <= 0:
-        return "Advisor: start with a diversified base, e.g., one low-volatility stock and one suburban plot."
-    if property_value > stock_value * 2.5:
-        return "Advisor: rebalance a little into stocks to reduce vacancy and maintenance risk concentration."
-    return "Advisor: stable position. Scale gradually and avoid single-asset exposure spikes."
-
-
-async def _business_get_personalized_tip(
-    guild_id: int,
-    user_id: int,
-    *,
-    context: str,
-) -> str:
-    if not BUSINESS_AI_PERSONALIZATION_ENABLED or not is_ai_configured():
-        return _build_business_local_tip(user_id)
-
-    cache_key = ("biz_tip", guild_id, user_id)
-    cached = BUSINESS_AI_TEXT_CACHE.get(cache_key)
-    now = time.monotonic()
-    if cached and now - cached[0] < BUSINESS_AI_PERSONALIZATION_CACHE_SECONDS:
-        return cached[1]
-
-    user = _business_get_user(user_id)
-    cash = float(user.get("cash", 0.0))
-    debt = _business_debt_total(user)
-    stock_value = _business_portfolio_value(user)
-    property_value = _business_property_value(user)
-    net = _business_networth(user_id)
-    flags = user.get("flags", {}) if isinstance(user.get("flags"), dict) else {}
-    market_news = str(get_business_state().get("market", {}).get("last_news", ""))
-    prompt = (
-        "Generate one short personalized advisor line for a Discord business game player.\n"
-        "Rules: <= 26 words, specific and practical, fun tone, no generic fluff.\n"
-        "Do not mention being an AI. No markdown.\n\n"
-        f"Context: {context}\n"
-        f"Cash: {cash:.2f}\n"
-        f"Debt: {debt:.2f}\n"
-        f"Stock value: {stock_value:.2f}\n"
-        f"Property value: {property_value:.2f}\n"
-        f"Net worth: {net:.2f}\n"
-        f"Flags: {flags}\n"
-        f"Market: {market_news[:180]}"
-    )
-    try:
-        tip = await request_fun_ai(
-            prompt,
-            max_tokens=BUSINESS_AI_MAX_TOKENS,
-            temperature=0.7,
-            policy_key="business_tip",
-            fun_mode=get_guild_fun_mode(guild_id),
-        )
-        tip = " ".join(str(tip).split()).strip()
-        if not tip:
-            raise RuntimeError("empty tip")
-    except Exception:
-        tip = _build_business_local_tip(user_id)
-
-    BUSINESS_AI_TEXT_CACHE[cache_key] = (now, tip)
-    if len(BUSINESS_AI_TEXT_CACHE) > 700:
-        oldest = sorted(BUSINESS_AI_TEXT_CACHE.items(), key=lambda kv: kv[1][0])[:140]
-        for key, _ in oldest:
-            BUSINESS_AI_TEXT_CACHE.pop(key, None)
-    return tip
-
-
-async def _business_refresh_ai_dynamic() -> dict[str, Any] | None:
-    if not BUSINESS_AI_TUNING_ENABLED or not is_ai_configured():
-        return None
-
-    now_ts = _business_now_ts()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        dynamic = dict(_business_get_ai_dynamic(state))
-        last_update = float(dynamic.get("updated_ts", 0.0) or 0.0)
-        if now_ts - last_update < (BUSINESS_AI_DIRECTOR_INTERVAL_HOURS * 3600):
-            return dynamic
-        stocks = dict(state.get("market", {}).get("stocks", {}))
-        last_news = str(state.get("market", {}).get("last_news", ""))[:180]
-
-    sector_changes: dict[str, list[float]] = defaultdict(list)
-    mover_lines: list[str] = []
-    for symbol, row in stocks.items():
-        if not isinstance(row, dict):
-            continue
-        history = row.get("history", [])
-        if not isinstance(history, list) or len(history) < 2:
-            continue
-        prev = float(history[-2] or 0.0)
-        curr = float(history[-1] or 0.0)
-        if prev <= 0:
-            continue
-        change = (curr - prev) / prev
-        sector = str(row.get("sector", "other"))
-        sector_changes[sector].append(change)
-        mover_lines.append(f"{symbol}:{change:+.3f}")
-    mover_lines = mover_lines[:18]
-    sector_summary = {
-        sector: (sum(values) / max(1, len(values)))
-        for sector, values in sector_changes.items()
-    }
-
-    prompt = (
-        "You are an economy director for a Discord business sim.\n"
-        "Return STRICT JSON only with keys:\n"
-        "headline (string <= 70 chars), market_bias (-0.03..0.03), event_chance_shift (-0.08..0.08),\n"
-        "transaction_fee_shift (-0.002..0.002), property_tax_shift (-0.002..0.002),\n"
-        "maintenance_shift (-0.002..0.002), daily_claim_shift_pct (-0.25..0.25),\n"
-        "sector_bias (object mapping sector to -0.03..0.03).\n"
-        "Goal: make gameplay fun, varied, and fair.\n\n"
-        f"Current market news: {last_news}\n"
-        f"Recent movers: {', '.join(mover_lines) if mover_lines else 'none'}\n"
-        f"Sector summary: {json.dumps(sector_summary)[:320]}\n"
-    )
-
-    try:
-        raw = await request_ai_completion(
-            [{"role": "user", "content": prompt}],
-            max_tokens=max(140, BUSINESS_AI_MAX_TOKENS + 60),
-            temperature=0.55,
-            policy_key="business_director",
-        )
-    except Exception:
-        return dynamic
-
-    payload = _extract_first_json_object(raw)
-    if payload is None:
-        return dynamic
-
-    parsed_sector_bias: dict[str, float] = {}
-    raw_sector_bias = payload.get("sector_bias", {})
-    if isinstance(raw_sector_bias, dict):
-        for key, value in raw_sector_bias.items():
-            try:
-                parsed_sector_bias[str(key).lower()] = _business_clamp_float(float(value), -0.03, 0.03)
-            except (TypeError, ValueError):
-                continue
-
-    updated = {
-        "headline": str(payload.get("headline", "Market mood shifted")).strip()[:70],
-        "market_bias": _business_clamp_float(float(payload.get("market_bias", 0.0) or 0.0), -0.03, 0.03),
-        "event_chance_shift": _business_clamp_float(
-            float(payload.get("event_chance_shift", 0.0) or 0.0), -0.08, 0.08
-        ),
-        "transaction_fee_shift": _business_clamp_float(
-            float(payload.get("transaction_fee_shift", 0.0) or 0.0), -0.002, 0.002
-        ),
-        "property_tax_shift": _business_clamp_float(
-            float(payload.get("property_tax_shift", 0.0) or 0.0), -0.002, 0.002
-        ),
-        "maintenance_shift": _business_clamp_float(
-            float(payload.get("maintenance_shift", 0.0) or 0.0), -0.002, 0.002
-        ),
-        "daily_claim_shift_pct": _business_clamp_float(
-            float(payload.get("daily_claim_shift_pct", 0.0) or 0.0), -0.25, 0.25
-        ),
-        "sector_bias": parsed_sector_bias,
-        "updated_ts": now_ts,
-    }
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        state["governance"]["ai_dynamic"] = updated
-        _mark_business_dirty()
-    return updated
-
-
-def _business_get_user(user_id: int) -> dict[str, Any]:
-    state = get_business_state()
-    users = state["users"]
-    key = str(user_id)
-    user = users.get(key)
-    if not isinstance(user, dict):
-        user = _default_business_user_state()
-        users[key] = user
-        _mark_business_dirty()
-    defaults = _default_business_user_state()
-    for field, default_value in defaults.items():
-        if field not in user:
-            user[field] = default_value
-    if not isinstance(user.get("portfolio"), dict):
-        user["portfolio"] = {}
-    if not isinstance(user.get("commodity_portfolio"), dict):
-        user["commodity_portfolio"] = {}
-    if not isinstance(user.get("crypto_portfolio"), dict):
-        user["crypto_portfolio"] = {}
-    if not isinstance(user.get("properties"), list):
-        user["properties"] = []
-    if not isinstance(user.get("business_ids"), list):
-        user["business_ids"] = []
-    if not isinstance(user.get("loans"), list):
-        user["loans"] = []
-    if not isinstance(user.get("daily"), dict):
-        user["daily"] = {"day": "", "streak": 0}
-    if not isinstance(user.get("flags"), dict):
-        user["flags"] = {"trade_limited": False}
-    else:
-        user["flags"].setdefault("trade_limited", False)
-    if not isinstance(user.get("cooldowns"), dict):
-        user["cooldowns"] = {}
-    if not isinstance(user.get("realized_pnl"), dict):
-        user["realized_pnl"] = {}
-    user["credit_score"] = int(max(500, min(850, int(user.get("credit_score", 650) or 650))))
-    user["tax_liability"] = float(user.get("tax_liability", 0.0) or 0.0)
-    user["weekly_income"] = float(user.get("weekly_income", 0.0) or 0.0)
-    user["weekly_realized_gains_short"] = float(user.get("weekly_realized_gains_short", 0.0) or 0.0)
-    user["weekly_realized_gains_long"] = float(user.get("weekly_realized_gains_long", 0.0) or 0.0)
-    user["salary_tier"] = max(1, int(user.get("salary_tier", 1) or 1))
-    return user
-
-
-def _business_is_user_frozen(user_id: int) -> bool:
-    state = get_business_state()
-    user = _business_get_user(user_id)
-    if bool(user.get("frozen")):
-        return True
-    frozen_users = state["governance"].get("frozen_users", [])
-    return str(user_id) in {str(v) for v in frozen_users}
-
-
-def _business_set_user_frozen(user_id: int, frozen: bool) -> None:
-    state = get_business_state()
-    user = _business_get_user(user_id)
-    user["frozen"] = bool(frozen)
-    frozen_users = {str(v) for v in state["governance"].get("frozen_users", [])}
-    if frozen:
-        frozen_users.add(str(user_id))
-    else:
-        frozen_users.discard(str(user_id))
-    state["governance"]["frozen_users"] = sorted(frozen_users)
-    _mark_business_dirty()
-
-
-def _business_get_stock(symbol: str) -> dict[str, Any] | None:
-    return _business_get_asset("stock", symbol)
-
-
-def _business_holding_field(asset_type: str) -> str | None:
-    normalized = asset_type.strip().lower()
-    if normalized == "stock":
-        return "portfolio"
-    if normalized == "commodity":
-        return "commodity_portfolio"
-    if normalized == "crypto":
-        return "crypto_portfolio"
-    return None
-
-
-def _business_get_asset_book(asset_type: str) -> dict[str, dict[str, Any]]:
-    state = get_business_state()
-    normalized = asset_type.strip().lower()
-    if normalized == "stock":
-        return state["market"]["stocks"]
-    if normalized == "commodity":
-        return state.get("commodities", {}).get("assets", {})
-    if normalized == "crypto":
-        return state.get("crypto", {}).get("assets", {})
-    return {}
-
-
-def _business_get_asset(asset_type: str, symbol: str) -> dict[str, Any] | None:
-    return _business_get_asset_book(asset_type).get(symbol.upper())
-
-
-def _business_resolve_trade_asset(token: str) -> tuple[str | None, str | None]:
-    normalized_token = token.strip().upper()
-    if not normalized_token:
-        return None, None
-    token_clean = re.sub(r"[^a-z0-9]", "", token.strip().lower())
-    for asset_type in ("stock", "commodity", "crypto"):
-        if asset_type == "commodity" and not BUSINESS_ENABLE_COMMODITIES:
-            continue
-        if asset_type == "crypto" and not BUSINESS_ENABLE_CRYPTO:
-            continue
-        book = _business_get_asset_book(asset_type)
-        if normalized_token in book:
-            return asset_type, normalized_token
-        for symbol, row in book.items():
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("name", "")).lower()
-            compact_name = re.sub(r"[^a-z0-9]", "", name)
-            if token_clean and (token_clean == compact_name or token_clean in compact_name):
-                return asset_type, str(symbol).upper()
-            if token_clean and token_clean == str(symbol).lower():
-                return asset_type, str(symbol).upper()
-    return None, None
-
-
-def _business_plot_value(plot: dict[str, Any]) -> float:
-    base = float(plot.get("base_price", 0.0) or 0.0)
-    tier = int(plot.get("tier", 0) or 0)
-    return max(0.0, base * (1 + (tier * 0.35)))
-
-
-def _business_portfolio_value(user: dict[str, Any]) -> float:
-    return _business_asset_portfolio_value(user, "stock")
-
-
-def _business_asset_portfolio_value(user: dict[str, Any], asset_type: str) -> float:
-    total = 0.0
-    field = _business_holding_field(asset_type)
-    if field is None:
-        return 0.0
-    portfolio = user.get(field, {})
-    if not isinstance(portfolio, dict):
-        return 0.0
-    for symbol, holding in portfolio.items():
-        if not isinstance(holding, dict):
-            continue
-        qty = max(0, int(holding.get("qty", 0)))
-        asset = _business_get_asset(asset_type, str(symbol))
-        if qty <= 0 or asset is None:
-            continue
-        total += qty * float(asset.get("price", 0.0))
-    return total
-
-
-def _business_property_value(user: dict[str, Any]) -> float:
-    state = get_business_state()
-    plots = state["real_estate"]["plots"]
-    total = 0.0
-    for plot_id in user.get("properties", []):
-        plot = plots.get(str(plot_id))
-        if not isinstance(plot, dict):
-            continue
-        total += _business_plot_value(plot)
-    return total
-
-
-def _business_debt_total(user: dict[str, Any]) -> float:
-    debt = 0.0
-    for loan in user.get("loans", []):
-        if not isinstance(loan, dict):
-            continue
-        if str(loan.get("status", "active")) in {"paid", "closed"}:
-            continue
-        debt += max(0.0, float(loan.get("balance", 0.0)))
-    return debt
-
-
-def _business_business_equity_value(user: dict[str, Any]) -> float:
-    state = get_business_state()
-    registry = state.get("businesses", {}).get("registry", {})
-    if not isinstance(registry, dict):
-        return 0.0
-    total = 0.0
-    for biz_id in list(user.get("business_ids", [])):
-        biz = registry.get(str(biz_id))
-        if not isinstance(biz, dict):
-            continue
-        if str(biz.get("status", "active")) != "active":
-            continue
-        level = max(1, int(biz.get("level", 1) or 1))
-        employees = max(0, int(biz.get("employees", 0) or 0))
-        base = float(biz.get("base_value", 0.0) or 0.0)
-        debt = max(0.0, float(biz.get("debt", 0.0) or 0.0))
-        total += max(0.0, (base * (1 + ((level - 1) * 0.45))) + (employees * 420.0) - debt)
-    return total
-
-
-def _business_progressive_income_tax(income: float) -> float:
-    if income <= 0:
-        return 0.0
-    state = get_business_state()
-    tax = state.get("tax", {})
-    if not isinstance(tax, dict) or not bool(tax.get("income_tax_enabled", BUSINESS_INCOME_TAX_ENABLED)):
-        return 0.0
-    brackets = tax.get("income_brackets", [])
-    if not isinstance(brackets, list) or not brackets:
-        brackets = _default_income_tax_brackets()
-    remaining = float(income)
-    last_limit = 0.0
-    owed = 0.0
-    for bracket in brackets:
-        if not isinstance(bracket, dict):
-            continue
-        up_to = bracket.get("up_to")
-        rate = _business_clamp_float(float(bracket.get("rate", 0.0) or 0.0), 0.0, 0.8)
-        if up_to is None:
-            owed += max(0.0, remaining) * rate
-            remaining = 0.0
-            break
-        try:
-            cap = float(up_to)
-        except (TypeError, ValueError):
-            continue
-        if cap <= last_limit:
-            continue
-        slab = min(max(0.0, remaining), max(0.0, cap - last_limit))
-        owed += slab * rate
-        remaining -= slab
-        last_limit = cap
-        if remaining <= 0:
-            break
-    return max(0.0, owed)
-
-
-def _business_capital_gains_rate(held_seconds: float) -> float:
-    state = get_business_state()
-    tax = state.get("tax", {})
-    short_rate = _business_clamp_float(
-        float(tax.get("capital_gains_short_rate", BUSINESS_CAPITAL_GAINS_SHORT_RATE) or BUSINESS_CAPITAL_GAINS_SHORT_RATE),
-        0.0,
-        0.8,
-    )
-    long_rate = _business_clamp_float(
-        float(tax.get("capital_gains_long_rate", BUSINESS_CAPITAL_GAINS_LONG_RATE) or BUSINESS_CAPITAL_GAINS_LONG_RATE),
-        0.0,
-        0.8,
-    )
-    long_hold_seconds = float(BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS) * 24 * 3600
-    return long_rate if held_seconds >= long_hold_seconds else short_rate
-
-
-def _business_apply_credit_score_delta(user: dict[str, Any], delta: int) -> None:
-    current = int(user.get("credit_score", 650) or 650)
-    user["credit_score"] = int(max(500, min(850, current + int(delta))))
-
-
-def _business_networth(user_id: int) -> float:
-    user = _business_get_user(user_id)
-    cash = max(0.0, float(user.get("cash", 0.0)))
-    portfolio = _business_portfolio_value(user)
-    commodities = _business_asset_portfolio_value(user, "commodity")
-    crypto = _business_asset_portfolio_value(user, "crypto")
-    properties = _business_property_value(user)
-    businesses = _business_business_equity_value(user)
-    debt = _business_debt_total(user)
-    net = cash + portfolio + commodities + crypto + properties + businesses - debt
-    user["last_networth"] = float(net)
-    return float(net)
-
-
-def _business_rates_for_guild(guild_id: int | None = None) -> dict[str, float]:
-    state = get_business_state()
-    governance = state.get("governance", {})
-    dynamic = _business_get_ai_dynamic(state)
-    rates = {
-        "transaction_fee_rate": float(governance.get("transaction_fee_rate", BUSINESS_TRANSACTION_FEE_RATE))
-        + float(dynamic.get("transaction_fee_shift", 0.0) or 0.0),
-        "property_tax_rate": float(governance.get("property_tax_rate", BUSINESS_PROPERTY_TAX_RATE))
-        + float(dynamic.get("property_tax_shift", 0.0) or 0.0),
-        "property_maintenance_rate": float(
-            governance.get("property_maintenance_rate", BUSINESS_PROPERTY_MAINTENANCE_RATE)
-        ),
-    }
-    rates["property_maintenance_rate"] += float(dynamic.get("maintenance_shift", 0.0) or 0.0)
-    if guild_id is not None:
-        overrides = get_guild_business_tax_overrides(guild_id)
-        for key, value in overrides.items():
-            rates[key] = max(0.0, float(value))
-    rates["transaction_fee_rate"] = _business_clamp_float(rates["transaction_fee_rate"], 0.0, 0.25)
-    rates["property_tax_rate"] = _business_clamp_float(rates["property_tax_rate"], 0.0, 0.25)
-    rates["property_maintenance_rate"] = _business_clamp_float(
-        rates["property_maintenance_rate"], 0.0, 0.25
-    )
-    return rates
-
-
-def _business_market_paused(guild_id: int | None = None) -> bool:
-    state = get_business_state()
-    global_pause = bool(state.get("governance", {}).get("market_paused", False))
-    if guild_id is None:
-        return global_pause
-    return global_pause or get_guild_business_market_paused(guild_id)
-
-
-def _business_add_ledger_entry(
-    *,
-    action: str,
-    user_id: int | None = None,
-    amount: float = 0.0,
-    details: dict[str, Any] | None = None,
-    rollback: dict[str, Any] | None = None,
-) -> str:
-    state = get_business_state()
-    tx_id = _business_next_id("tx")
-    entry = {
-        "id": tx_id,
-        "ts": _business_now_ts(),
-        "action": action,
-        "user_id": user_id,
-        "amount": float(amount),
-        "details": details or {},
-    }
-    ledger = state["ledger"]
-    ledger.append(entry)
-    if len(ledger) > BUSINESS_LEDGER_MAX_ENTRIES:
-        overflow = len(ledger) - BUSINESS_LEDGER_MAX_ENTRIES
-        del ledger[:overflow]
-    if rollback:
-        BUSINESS_TX_ROLLBACK_CACHE[tx_id] = rollback
-        if len(BUSINESS_TX_ROLLBACK_CACHE) > 1500:
-            oldest = sorted(BUSINESS_TX_ROLLBACK_CACHE.keys())[:250]
-            for key in oldest:
-                BUSINESS_TX_ROLLBACK_CACHE.pop(key, None)
-    _mark_business_dirty()
-    return tx_id
-
-
-def _business_add_stock_to_user(user: dict[str, Any], symbol: str, qty: int, total_cost: float) -> None:
-    _business_add_asset_to_user(user, "stock", symbol, qty, total_cost)
-
-
-def _business_add_asset_to_user(
-    user: dict[str, Any],
-    asset_type: str,
-    symbol: str,
-    qty: int,
-    total_cost: float,
-) -> None:
-    if qty <= 0:
-        return
-    field = _business_holding_field(asset_type)
-    if field is None:
-        return
-    portfolio = user.setdefault(field, {})
-    if not isinstance(portfolio, dict):
-        portfolio = {}
-        user[field] = portfolio
-    normalized_symbol = symbol.upper().strip()
-    holding = portfolio.get(normalized_symbol)
-    if not isinstance(holding, dict):
-        holding = {"qty": 0, "avg_cost": 0.0, "first_bought_ts": _business_now_ts(), "realized_pnl": 0.0}
-        portfolio[normalized_symbol] = holding
-    old_qty = max(0, int(holding.get("qty", 0)))
-    old_avg = max(0.0, float(holding.get("avg_cost", 0.0)))
-    new_qty = old_qty + qty
-    if new_qty <= 0:
-        holding["qty"] = 0
-        holding["avg_cost"] = 0.0
-        return
-    old_total = old_qty * old_avg
-    holding["qty"] = int(new_qty)
-    holding["avg_cost"] = float((old_total + max(0.0, total_cost)) / new_qty)
-    if old_qty <= 0:
-        holding["first_bought_ts"] = _business_now_ts()
-    if "realized_pnl" not in holding:
-        holding["realized_pnl"] = 0.0
-
-
-def _business_remove_stock_from_user(user: dict[str, Any], symbol: str, qty: int) -> bool:
-    return _business_remove_asset_from_user(user, "stock", symbol, qty)
-
-
-def _business_remove_asset_from_user(
-    user: dict[str, Any],
-    asset_type: str,
-    symbol: str,
-    qty: int,
-) -> bool:
-    if qty <= 0:
-        return False
-    field = _business_holding_field(asset_type)
-    if field is None:
-        return False
-    portfolio = user.setdefault(field, {})
-    if not isinstance(portfolio, dict):
-        return False
-    holding = portfolio.get(symbol.upper().strip())
-    if not isinstance(holding, dict):
-        return False
-    old_qty = int(holding.get("qty", 0))
-    if old_qty < qty:
-        return False
-    new_qty = old_qty - qty
-    holding["qty"] = new_qty
-    if new_qty <= 0:
-        portfolio.pop(symbol.upper().strip(), None)
-    return True
-
-
-def _business_asset_halt_key(asset_type: str, symbol: str) -> str:
-    return f"{asset_type.strip().lower()}:{symbol.strip().upper()}"
-
-
-def _business_market_halt_remaining() -> int:
-    state = get_business_state()
-    market_halt = state.get("market_halts", {}).get("market", {})
-    if not isinstance(market_halt, dict):
-        return 0
-    return max(0, int(market_halt.get("remaining_ticks", 0) or 0))
-
-
-def _business_is_market_halted() -> bool:
-    return _business_market_halt_remaining() > 0
-
-
-def _business_is_asset_halted(asset_type: str, symbol: str) -> bool:
-    state = get_business_state()
-    halts = state.get("market_halts", {}).get("assets", {})
-    if not isinstance(halts, dict):
-        return False
-    row = halts.get(_business_asset_halt_key(asset_type, symbol))
-    if not isinstance(row, dict):
-        return False
-    return int(row.get("remaining_ticks", 0) or 0) > 0
-
-
-def _business_register_asset_halt(asset_type: str, symbol: str, *, reason: str) -> None:
-    state = get_business_state()
-    market_halts = state.setdefault("market_halts", {})
-    halts = market_halts.setdefault("assets", {})
-    halts[_business_asset_halt_key(asset_type, symbol)] = {
-        "remaining_ticks": 2,
-        "reason": reason[:120],
-        "triggered_ts": _business_now_ts(),
-    }
-    _mark_business_dirty()
-
-
-def _business_register_market_halt(reason: str, *, ticks: int = 1) -> None:
-    state = get_business_state()
-    market_halts = state.setdefault("market_halts", {})
-    market_halt = market_halts.setdefault("market", {})
-    market_halt["remaining_ticks"] = max(int(market_halt.get("remaining_ticks", 0) or 0), int(max(1, ticks)))
-    market_halt["reason"] = reason[:140]
-    market_halt["triggered_ts"] = _business_now_ts()
-    _mark_business_dirty()
-
-
-def _business_decay_halts_each_tick() -> None:
-    state = get_business_state()
-    market_halts = state.setdefault("market_halts", {})
-    changed = False
-    assets = market_halts.get("assets", {})
-    if isinstance(assets, dict):
-        for key in list(assets.keys()):
-            row = assets.get(key)
-            if not isinstance(row, dict):
-                assets.pop(key, None)
-                changed = True
-                continue
-            remaining = int(row.get("remaining_ticks", 0) or 0) - 1
-            if remaining <= 0:
-                assets.pop(key, None)
-            else:
-                row["remaining_ticks"] = remaining
-            changed = True
-    market_halt = market_halts.get("market", {})
-    if isinstance(market_halt, dict):
-        remaining = int(market_halt.get("remaining_ticks", 0) or 0)
-        if remaining > 0:
-            market_halt["remaining_ticks"] = max(0, remaining - 1)
-            changed = True
-    if changed:
-        _mark_business_dirty()
-
-
-def _business_buy_order_spread(asset_type: str) -> float:
-    normalized = asset_type.strip().lower()
-    if normalized == "crypto":
-        return 0.006
-    if normalized == "commodity":
-        return 0.004
-    return 0.003
-
-
-def _business_sell_order_spread(asset_type: str) -> float:
-    return _business_buy_order_spread(asset_type)
-
-
-def _business_trade_hold_penalty_rate(asset_type: str, held_seconds: float) -> float:
-    if held_seconds >= 20 * 60:
-        return 0.0
-    normalized = asset_type.strip().lower()
-    if normalized == "crypto":
-        return 0.022
-    if normalized == "commodity":
-        return 0.016
-    return 0.012
-
-
-def _business_execute_asset_buy(
-    *,
-    user_id: int,
-    guild_id: int | None,
-    asset_type: str,
-    symbol: str,
-    qty: int,
-    source: str,
-) -> tuple[bool, str, float]:
-    normalized_type = asset_type.strip().lower()
-    normalized_symbol = symbol.strip().upper()
-    if qty < 1:
-        return False, "Quantity must be positive.", 0.0
-    user = _business_get_user(user_id)
-    if bool(user.get("flags", {}).get("trade_limited")):
-        return False, "Trading is restricted on your account due to debt stress.", 0.0
-    asset_row = _business_get_asset(normalized_type, normalized_symbol)
-    if not isinstance(asset_row, dict):
-        return False, f"Unknown {normalized_type} symbol `{normalized_symbol}`.", 0.0
-    if _business_market_paused(guild_id):
-        return False, "Market is currently paused by admins.", 0.0
-    if _business_is_market_halted():
-        return False, "Market is temporarily halted this tick due to volatility.", 0.0
-    if _business_is_asset_halted(normalized_type, normalized_symbol):
-        return False, f"`{normalized_symbol}` is temporarily halted this tick.", 0.0
-
-    price = float(asset_row.get("price", 0.0))
-    rates = _business_rates_for_guild(guild_id)
-    spread = _business_buy_order_spread(normalized_type)
-    gross = qty * price * (1 + spread)
-    fee = gross * max(0.0, float(rates["transaction_fee_rate"]))
-    total = gross + fee
-    cash = float(user.get("cash", 0.0))
-    if cash < total:
-        return False, f"Insufficient cash. Need `{_business_money(total)}`.", 0.0
-    net_before = _business_networth(user_id)
-    exposure = (qty * price) / max(1.0, net_before)
-    if exposure > 0.85:
-        return False, "Order rejected: single order exposure too high (>85% of net worth).", 0.0
-
-    user["cash"] = cash - total
-    _business_add_asset_to_user(user, normalized_type, normalized_symbol, qty, gross)
-    rollback_data = None
-    if normalized_type == "stock":
-        rollback_data = {
-            "type": "stock_buy",
-            "user_id": user_id,
-            "symbol": normalized_symbol,
-            "qty": qty,
-            "cash_delta": total,
-        }
-    _business_add_ledger_entry(
-        action=f"{normalized_type}_buy",
-        user_id=user_id,
-        amount=-total,
-        details={"symbol": normalized_symbol, "qty": qty, "price": price, "fee": fee, "source": source},
-        rollback=rollback_data,
-    )
-    _mark_business_dirty()
-    return True, f"Bought `{qty}` `{normalized_symbol}`.", total
-
-
-def _business_execute_asset_sell(
-    *,
-    user_id: int,
-    guild_id: int | None,
-    asset_type: str,
-    symbol: str,
-    qty: int,
-    source: str,
-) -> tuple[bool, str, float]:
-    normalized_type = asset_type.strip().lower()
-    normalized_symbol = symbol.strip().upper()
-    if qty < 1:
-        return False, "Quantity must be positive.", 0.0
-    user = _business_get_user(user_id)
-    asset_row = _business_get_asset(normalized_type, normalized_symbol)
-    if not isinstance(asset_row, dict):
-        return False, f"Unknown {normalized_type} symbol `{normalized_symbol}`.", 0.0
-    if _business_market_paused(guild_id):
-        return False, "Market is currently paused by admins.", 0.0
-    if _business_is_market_halted():
-        return False, "Market is temporarily halted this tick due to volatility.", 0.0
-    if _business_is_asset_halted(normalized_type, normalized_symbol):
-        return False, f"`{normalized_symbol}` is temporarily halted this tick.", 0.0
-
-    field = _business_holding_field(normalized_type)
-    if field is None:
-        return False, "Unsupported asset type.", 0.0
-    portfolio = user.get(field, {})
-    holding = portfolio.get(normalized_symbol) if isinstance(portfolio, dict) else None
-    if not isinstance(holding, dict) or int(holding.get("qty", 0)) < qty:
-        return False, f"You do not hold enough `{normalized_symbol}`.", 0.0
-
-    price = float(asset_row.get("price", 0.0))
-    rates = _business_rates_for_guild(guild_id)
-    spread = _business_sell_order_spread(normalized_type)
-    gross = qty * price * (1 - spread)
-    fee = gross * max(0.0, float(rates["transaction_fee_rate"]))
-    net = max(0.0, gross - fee)
-    avg_cost = max(0.0, float(holding.get("avg_cost", 0.0)))
-    cost_basis = avg_cost * qty
-    gain = max(0.0, gross - cost_basis)
-    held_seconds = max(0.0, _business_now_ts() - float(holding.get("first_bought_ts", _business_now_ts())))
-    penalty_rate = _business_trade_hold_penalty_rate(normalized_type, held_seconds)
-    rapid_flip_penalty = net * penalty_rate
-    capital_gains_rate = _business_capital_gains_rate(held_seconds)
-    gains_tax = gain * capital_gains_rate if gain > 0 else 0.0
-
-    if not _business_remove_asset_from_user(user, normalized_type, normalized_symbol, qty):
-        return False, "Could not execute sell order.", 0.0
-    user["cash"] = float(user.get("cash", 0.0)) + max(0.0, net - rapid_flip_penalty)
-    if gain > 0:
-        user["tax_liability"] = float(user.get("tax_liability", 0.0)) + gains_tax
-        if held_seconds >= (BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS * 24 * 3600):
-            user["weekly_realized_gains_long"] = float(user.get("weekly_realized_gains_long", 0.0)) + gain
-        else:
-            user["weekly_realized_gains_short"] = float(user.get("weekly_realized_gains_short", 0.0)) + gain
-    realized = user.setdefault("realized_pnl", {})
-    if isinstance(realized, dict):
-        realized_key = f"{normalized_type}:{normalized_symbol}"
-        realized[realized_key] = float(realized.get(realized_key, 0.0)) + (
-            gross - cost_basis - fee - rapid_flip_penalty
-        )
-    rollback_data = None
-    if normalized_type == "stock":
-        rollback_data = {
-            "type": "stock_sell",
-            "user_id": user_id,
-            "symbol": normalized_symbol,
-            "qty": qty,
-            "cash_delta": -max(0.0, net - rapid_flip_penalty),
-        }
-    _business_add_ledger_entry(
-        action=f"{normalized_type}_sell",
-        user_id=user_id,
-        amount=max(0.0, net - rapid_flip_penalty),
-        details={
-            "symbol": normalized_symbol,
-            "qty": qty,
-            "price": price,
-            "fee": fee,
-            "rapid_flip_penalty": rapid_flip_penalty,
-            "gains_tax_added": gains_tax,
-            "source": source,
-        },
-        rollback=rollback_data,
-    )
-    _mark_business_dirty()
-    return True, f"Sold `{qty}` `{normalized_symbol}`.", max(0.0, net - rapid_flip_penalty)
-
-
-def _business_user_open_trade_count(user_id: int) -> int:
-    state = get_business_state()
-    offers = state["trades"]["open"]
-    uid = str(user_id)
-    count = 0
-    for offer in offers.values():
-        if not isinstance(offer, dict):
-            continue
-        if str(offer.get("from_user_id")) == uid or str(offer.get("to_user_id")) == uid:
-            count += 1
-    return count
-
-
-def _business_user_open_auction_count(user_id: int) -> int:
-    state = get_business_state()
-    auctions = state["auctions"]["active"]
-    uid = str(user_id)
-    count = 0
-    for auc in auctions.values():
-        if not isinstance(auc, dict):
-            continue
-        if str(auc.get("seller_id")) == uid:
-            count += 1
-    return count
-
-
-def _business_repay_loans_from_cash(user_id: int, amount: float, *, source: str) -> tuple[float, int]:
-    if amount <= 0:
-        return 0.0, 0
-    user = _business_get_user(user_id)
-    loans = user.get("loans", [])
-    if not isinstance(loans, list) or not loans:
-        return 0.0, 0
-    remaining = min(amount, max(0.0, float(user.get("cash", 0.0))))
-    if remaining <= 0:
-        return 0.0, 0
-    paid = 0.0
-    closed = 0
-    for loan in sorted(loans, key=lambda x: float(x.get("issued_ts", 0.0)) if isinstance(x, dict) else 0.0):
-        if not isinstance(loan, dict):
-            continue
-        if str(loan.get("status", "active")) in {"paid", "closed"}:
-            continue
-        balance = max(0.0, float(loan.get("balance", 0.0)))
-        if balance <= 0:
-            loan["status"] = "paid"
-            closed += 1
-            continue
-        payment = min(balance, remaining)
-        if payment <= 0:
-            break
-        loan["balance"] = round(balance - payment, 4)
-        paid += payment
-        remaining -= payment
-        if loan["balance"] <= 0.01:
-            loan["balance"] = 0.0
-            loan["status"] = "paid"
-            closed += 1
-        else:
-            if str(loan.get("status", "active")) not in {"active", "current"}:
-                loan["status"] = "current"
-    if paid > 0:
-        user["cash"] = max(0.0, float(user.get("cash", 0.0)) - paid)
-        flags = user.setdefault("flags", {})
-        if isinstance(flags, dict):
-            flags["trade_limited"] = _business_debt_total(user) > (_business_networth(user_id) * BUSINESS_MAX_DEBT_TO_NETWORTH)
-        bonus = 1 + min(4, closed)
-        _business_apply_credit_score_delta(user, bonus)
-        _business_add_ledger_entry(
-            action="loan_repay",
-            user_id=user_id,
-            amount=-paid,
-            details={"source": source, "closed_loans": closed},
-        )
-        _mark_business_dirty()
-    return paid, closed
-
-
-def _business_liquidate_assets(user_id: int, needed_amount: float) -> float:
-    state = get_business_state()
-    user = _business_get_user(user_id)
-    recovered = 0.0
-    for asset_type in ("stock", "commodity", "crypto"):
-        book = _business_get_asset_book(asset_type)
-        field = _business_holding_field(asset_type)
-        if field is None:
-            continue
-        portfolio = user.get(field, {})
-        if not isinstance(portfolio, dict):
-            continue
-        holdings = sorted(
-            (
-                (symbol, int(holding.get("qty", 0)), float(book.get(symbol, {}).get("price", 0.0)))
-                for symbol, holding in portfolio.items()
-                if isinstance(holding, dict)
-            ),
-            key=lambda row: row[1] * row[2],
-            reverse=True,
-        )
-        for symbol, qty, price in holdings:
-            if recovered >= needed_amount:
-                break
-            if qty <= 0 or price <= 0:
-                continue
-            sell_qty = qty
-            discount = 0.90 if asset_type == "crypto" else 0.92
-            proceeds = sell_qty * price * discount
-            if recovered + proceeds > needed_amount:
-                required = max(1, int((needed_amount - recovered) / max(1.0, price * discount)))
-                sell_qty = min(qty, required)
-                proceeds = sell_qty * price * discount
-            if _business_remove_asset_from_user(user, asset_type, symbol, sell_qty):
-                recovered += proceeds
-        if recovered >= needed_amount:
-            break
-
-    if recovered < needed_amount and BUSINESS_ENABLE_PRIVATE_BUSINESSES:
-        registry = state.get("businesses", {}).get("registry", {})
-        if isinstance(registry, dict):
-            owned_ids = [str(x) for x in user.get("business_ids", [])]
-            ranked_biz: list[tuple[str, float]] = []
-            for biz_id in owned_ids:
-                biz = registry.get(biz_id)
-                if not isinstance(biz, dict):
-                    continue
-                if str(biz.get("status", "active")) != "active":
-                    continue
-                level = max(1, int(biz.get("level", 1) or 1))
-                employees = max(0, int(biz.get("employees", 0) or 0))
-                debt = max(0.0, float(biz.get("debt", 0.0) or 0.0))
-                value = max(0.0, float(biz.get("base_value", 0.0) or 0.0) * (1 + ((level - 1) * 0.4)) + (employees * 300.0) - debt)
-                ranked_biz.append((biz_id, value))
-            ranked_biz.sort(key=lambda row: row[1], reverse=True)
-            for biz_id, value in ranked_biz:
-                if recovered >= needed_amount:
-                    break
-                biz = registry.get(biz_id)
-                if not isinstance(biz, dict):
-                    continue
-                liquidation = value * 0.62
-                biz["status"] = "liquidated"
-                biz["cash_reserve"] = 0.0
-                user["business_ids"] = [x for x in user.get("business_ids", []) if str(x) != str(biz_id)]
-                recovered += liquidation
-
-    if recovered < needed_amount:
-        plots = state["real_estate"]["plots"]
-        owned = sorted(
-            [
-                plots.get(plot_id)
-                for plot_id in list(user.get("properties", []))
-                if isinstance(plots.get(plot_id), dict)
-            ],
-            key=lambda p: _business_plot_value(p),
-            reverse=True,
-        )
-        for plot in owned:
-            if recovered >= needed_amount:
-                break
-            if plot is None:
-                continue
-            if plot.get("auction_lock"):
-                continue
-            value = _business_plot_value(plot) * 0.85
-            plot["owner_id"] = None
-            plot["tier"] = 0
-            plot["listed_price"] = None
-            user["properties"] = [pid for pid in user.get("properties", []) if pid != plot.get("id")]
-            recovered += value
-    if recovered > 0:
-        user["cash"] = max(0.0, float(user.get("cash", 0.0)) + recovered)
-        _business_add_ledger_entry(
-            action="forced_liquidation",
-            user_id=user_id,
-            amount=recovered,
-            details={"reason": "debt_recovery"},
-        )
-        _mark_business_dirty()
-    return recovered
-
-
-def _business_generate_world_event() -> dict[str, Any]:
-    templates: list[dict[str, Any]] = [
-        {
-            "name": "Risk-On Rally",
-            "stock_shift": random.uniform(0.006, 0.020),
-            "commodity_shift": random.uniform(-0.004, 0.008),
-            "crypto_shift": random.uniform(0.010, 0.050),
-            "duration_ticks": random.randint(3, 8),
-            "sector": None,
-        },
-        {
-            "name": "Macro Panic",
-            "stock_shift": random.uniform(-0.030, -0.010),
-            "commodity_shift": random.uniform(-0.012, 0.005),
-            "crypto_shift": random.uniform(-0.055, -0.020),
-            "duration_ticks": random.randint(2, 5),
-            "sector": None,
-        },
-        {
-            "name": "Energy Shock",
-            "stock_shift": random.uniform(-0.015, 0.006),
-            "commodity_shift": random.uniform(0.012, 0.045),
-            "crypto_shift": random.uniform(-0.018, 0.012),
-            "duration_ticks": random.randint(3, 6),
-            "sector": "energy",
-        },
-        {
-            "name": "Tech Acceleration",
-            "stock_shift": random.uniform(0.008, 0.030),
-            "commodity_shift": random.uniform(-0.010, 0.008),
-            "crypto_shift": random.uniform(0.005, 0.028),
-            "duration_ticks": random.randint(3, 7),
-            "sector": "tech",
-        },
-        {
-            "name": "Rate Hike Wave",
-            "stock_shift": random.uniform(-0.022, -0.006),
-            "commodity_shift": random.uniform(-0.006, 0.006),
-            "crypto_shift": random.uniform(-0.040, -0.010),
-            "duration_ticks": random.randint(2, 4),
-            "sector": "finance",
-        },
-    ]
-    event = dict(random.choice(templates))
-    event["created_ts"] = _business_now_ts()
-    event["remaining_ticks"] = int(event.get("duration_ticks", 3))
-    return event
-
-
-def _business_run_world_event_tick() -> str:
-    state = get_business_state()
-    meta = state["meta"]
-    day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if str(meta.get("event_count_day_key", "")) != day_key:
-        meta["event_count_day_key"] = day_key
-        meta["event_count_today"] = 0
-    if int(meta.get("event_count_today", 0) or 0) >= BUSINESS_EVENT_MAX_PER_DAY:
-        note = "World desk held events due to daily cap."
-        state["market"]["last_news"] = note
-        _mark_business_dirty()
-        return note
-    event = _business_generate_world_event()
-    state["market"]["active_event"] = event
-    meta["event_count_today"] = int(meta.get("event_count_today", 0) or 0) + 1
-    note = f"World Event: {event['name']} ({event['remaining_ticks']} ticks)"
-    state["market"]["last_news"] = note
-    _mark_business_dirty()
-    return note
-
-
-def _business_apply_market_group_tick(
-    *,
-    asset_type: str,
-    assets: dict[str, Any],
-    ai_market_bias: float,
-    ai_sector_bias: dict[str, float],
-    event: dict[str, Any] | None,
-) -> tuple[str, float, float]:
-    movers: list[tuple[str, float]] = []
-    prev_sum = 0.0
-    curr_sum = 0.0
-    count = 0
-
-    if asset_type == "crypto":
-        move_cap = 0.36
-        ai_weight = 1.15
-        trend_jitter = 0.008
-    elif asset_type == "commodity":
-        move_cap = 0.18
-        ai_weight = 0.72
-        trend_jitter = 0.004
-    else:
-        move_cap = 0.22
-        ai_weight = 1.0
-        trend_jitter = 0.004
-
-    event_shift = 0.0
-    event_sector = None
-    if isinstance(event, dict):
-        key = f"{asset_type}_shift"
-        event_shift = float(event.get(key, 0.0) or 0.0)
-        event_sector = event.get("sector")
-
-    for symbol, row in assets.items():
-        if not isinstance(row, dict):
-            continue
-        prev_price = max(0.001, float(row.get("price", 0.001)))
-        drift = float(row.get("trend", 0.0) or 0.0)
-        vol = max(0.001, float(row.get("volatility", 0.02) or 0.02))
-        sector = str(row.get("sector", "")).lower()
-        move = random.gauss(drift, vol)
-        move += ai_market_bias * ai_weight
-        move += float(ai_sector_bias.get(sector, 0.0))
-        if event_shift != 0.0:
-            if event_sector is None or str(event_sector).lower() == sector:
-                move += event_shift
-            else:
-                move += event_shift * 0.35
-        move = _business_clamp_float(move, -move_cap, move_cap)
-        new_price = max(0.5 if asset_type == "crypto" else 1.0, round(prev_price * (1 + move), 2))
-        row["price"] = new_price
-        row["trend"] = _business_clamp_float((drift * 0.66) + random.uniform(-trend_jitter, trend_jitter), -0.05, 0.05)
-        history = row.get("history")
-        if not isinstance(history, list):
-            history = []
-            row["history"] = history
-        history.append(new_price)
-        if len(history) > 96:
-            del history[:-96]
-        change_pct = ((new_price - prev_price) / prev_price) * 100.0
-        movers.append((str(symbol), change_pct))
-        prev_sum += prev_price
-        curr_sum += new_price
-        count += 1
-        if change_pct <= -float(BUSINESS_CIRCUIT_BREAKER_DROP_PCT):
-            _business_register_asset_halt(asset_type, str(symbol), reason=f"Drop {change_pct:.1f}%")
-
-    movers.sort(key=lambda row: abs(row[1]), reverse=True)
-    top = ", ".join(f"{sym} {pct:+.1f}%" for sym, pct in movers[:3]) if movers else "No major moves."
-    prev_avg = (prev_sum / count) if count > 0 else 0.0
-    curr_avg = (curr_sum / count) if count > 0 else 0.0
-    return top, prev_avg, curr_avg
-
-
-def _business_tick_apply_market() -> str | None:
-    state = get_business_state()
-    if _business_market_paused():
-        return "Market paused by admins."
-
-    _business_decay_halts_each_tick()
-    market = state["market"]
-    commodities = state.get("commodities", {})
-    crypto = state.get("crypto", {})
-    ai_dynamic = _business_get_ai_dynamic(state)
-    ai_headline = str(ai_dynamic.get("headline", "") or "").strip()
-    ai_market_bias = _business_clamp_float(float(ai_dynamic.get("market_bias", 0.0) or 0.0), -0.03, 0.03)
-    ai_sector_bias_raw = ai_dynamic.get("sector_bias", {})
-    ai_sector_bias: dict[str, float] = {}
-    if isinstance(ai_sector_bias_raw, dict):
-        for key, value in ai_sector_bias_raw.items():
-            try:
-                ai_sector_bias[str(key).lower()] = _business_clamp_float(float(value), -0.03, 0.03)
-            except (TypeError, ValueError):
-                continue
-
-    event_note = None
-    event = market.get("active_event")
-    if isinstance(event, dict):
-        event["remaining_ticks"] = int(event.get("remaining_ticks", 0) or 0) - 1
-        if int(event["remaining_ticks"]) <= 0:
-            event_note = f"Event ended: {event.get('name', 'unknown')}"
-            market["active_event"] = None
-            event = None
-
-    stocks = market.get("stocks", {})
-    stock_top, stock_prev, stock_curr = _business_apply_market_group_tick(
-        asset_type="stock",
-        assets=stocks if isinstance(stocks, dict) else {},
-        ai_market_bias=ai_market_bias,
-        ai_sector_bias=ai_sector_bias,
-        event=event if isinstance(event, dict) else None,
-    )
-    commodity_assets = commodities.get("assets", {})
-    commodity_top = "Commodities disabled."
-    if BUSINESS_ENABLE_COMMODITIES and isinstance(commodity_assets, dict):
-        commodity_top, _, _ = _business_apply_market_group_tick(
-            asset_type="commodity",
-            assets=commodity_assets,
-            ai_market_bias=ai_market_bias * 0.7,
-            ai_sector_bias=ai_sector_bias,
-            event=event if isinstance(event, dict) else None,
-        )
-    crypto_assets = crypto.get("assets", {})
-    crypto_top = "Crypto disabled."
-    if BUSINESS_ENABLE_CRYPTO and isinstance(crypto_assets, dict):
-        crypto_top, _, _ = _business_apply_market_group_tick(
-            asset_type="crypto",
-            assets=crypto_assets,
-            ai_market_bias=ai_market_bias * 1.2,
-            ai_sector_bias=ai_sector_bias,
-            event=event if isinstance(event, dict) else None,
-        )
-
-    if stock_prev > 0 and stock_curr > 0:
-        index_drop_pct = ((stock_curr - stock_prev) / stock_prev) * 100.0
-        state["market_halts"]["last_index_value"] = round(stock_curr, 3)
-        if index_drop_pct <= -float(BUSINESS_MARKET_HALT_DROP_PCT):
-            _business_register_market_halt(
-                f"Index drop {index_drop_pct:.1f}% exceeded {BUSINESS_MARKET_HALT_DROP_PCT:.0f}%"
-            )
-
-    note = event_note or "Market tick settled."
-    if isinstance(event, dict):
-        note = f"World Event: {event.get('name', 'unknown')}"
-    if ai_headline:
-        note = f"{ai_headline}. {note}"
-    market["last_news"] = f"{note} Stocks: {stock_top}"
-    commodities["last_news"] = f"{note} Commodities: {commodity_top}"
-    crypto["last_news"] = f"{note} Crypto: {crypto_top}"
-
-    now_ts = _business_now_ts()
-    market_history = market.get("history")
-    if not isinstance(market_history, list):
-        market_history = []
-        market["history"] = market_history
-    market_history.append({"ts": now_ts, "news": market["last_news"]})
-    if len(market_history) > 300:
-        del market_history[:-300]
-    for container, key in ((commodities, "history"), (crypto, "history")):
-        history = container.get(key)
-        if not isinstance(history, list):
-            history = []
-            container[key] = history
-        history.append({"ts": now_ts, "news": str(container.get("last_news", ""))[:240]})
-        if len(history) > 260:
-            del history[:-260]
-
-    _mark_business_dirty()
-    return market["last_news"]
-
-
-def _business_tick_apply_properties_and_loans() -> None:
-    state = get_business_state()
-    plots = state["real_estate"]["plots"]
-    users = state["users"]
-    rates = _business_rates_for_guild(None)
-    maintenance_rate = max(0.0, float(rates["property_maintenance_rate"]))
-    tax_rate = max(0.0, float(rates["property_tax_rate"]))
-    tick_hours = max(0.05, float(BUSINESS_MARKET_TICK_MINUTES) / 60.0)
-
-    zone_yield = {"urban": 0.00165, "suburban": 0.0012, "rural": 0.00085}
-    now_ts = _business_now_ts()
-
-    for user_key, user in users.items():
-        if not isinstance(user, dict):
-            continue
-        uid = int(user_key) if str(user_key).isdigit() else 0
-        income = 0.0
-        expenses = 0.0
-        for plot_id in list(user.get("properties", [])):
-            plot = plots.get(str(plot_id))
-            if not isinstance(plot, dict):
-                continue
-            if str(plot.get("owner_id")) != str(user_key):
-                continue
-            value = _business_plot_value(plot)
-            tier = int(plot.get("tier", 0))
-            multiplier = 1 + (tier * 0.58)
-            yield_rate = zone_yield.get(str(plot.get("zone", "rural")), 0.0008) * multiplier * tick_hours
-            vacancy_roll = random.random()
-            is_vacant = vacancy_roll < max(0.02, 0.11 - (tier * 0.012))
-            rent = 0.0 if is_vacant else (value * yield_rate)
-            maintenance = value * maintenance_rate * tick_hours
-            property_tax = max(0.0, rent) * tax_rate
-            delta = rent - maintenance - property_tax
-            income += rent
-            expenses += (maintenance + property_tax)
-            user["cash"] = float(user.get("cash", 0.0)) + delta
-
-        loans = user.get("loans", [])
-        if isinstance(loans, list):
-            for loan in loans:
-                if not isinstance(loan, dict):
-                    continue
-                if str(loan.get("status", "active")) in {"paid", "closed"}:
-                    continue
-                balance = max(0.0, float(loan.get("balance", 0.0)))
-                step_rate = max(0.0, float(loan.get("rate", BUSINESS_HOURLY_INTEREST_RATE)))
-                interest_multiplier = pow(1 + step_rate, tick_hours)
-                balance *= interest_multiplier
-                due_ts = float(loan.get("due_ts", 0.0))
-                overdue_minutes = int(loan.get("overdue_minutes", 0))
-                if now_ts > due_ts > 0:
-                    overdue_minutes += int(BUSINESS_MARKET_TICK_MINUTES)
-                    balance *= (1 + (0.0025 * max(0.25, tick_hours)))
-                overdue_hours = int(overdue_minutes // 60)
-                loan["overdue_minutes"] = overdue_minutes
-                loan["overdue_hours"] = overdue_hours
-                if overdue_hours > BUSINESS_LOAN_GRACE_HOURS + 24:
-                    loan["status"] = "default_watch"
-                elif overdue_hours > BUSINESS_LOAN_GRACE_HOURS:
-                    loan["status"] = "stressed"
-                elif overdue_hours > 0:
-                    loan["status"] = "overdue"
-                else:
-                    loan["status"] = "current"
-                loan["balance"] = round(balance, 4)
-                loan["last_tick_ts"] = now_ts
-
-            debt = _business_debt_total(user)
-            net = max(1.0, _business_networth(uid)) if uid > 0 else 1.0
-            flags = user.setdefault("flags", {})
-            if isinstance(flags, dict):
-                flags["trade_limited"] = debt > (net * BUSINESS_MAX_DEBT_TO_NETWORTH) or any(
-                    int(loan.get("overdue_hours", 0)) > BUSINESS_LOAN_GRACE_HOURS
-                    for loan in loans
-                    if isinstance(loan, dict) and str(loan.get("status", "active")) not in {"paid", "closed"}
-                )
-            if float(user.get("cash", 0.0)) < 0 and uid > 0:
-                needed = abs(float(user.get("cash", 0.0))) + (debt * 0.08)
-                recovered = _business_liquidate_assets(uid, needed)
-                if recovered > 0:
-                    _business_repay_loans_from_cash(uid, recovered * 0.45, source="auto_recovery")
-
-        tick_net_income = max(0.0, income - expenses)
-        user["income_total"] = float(user.get("income_total", 0.0)) + tick_net_income
-        user["weekly_income"] = float(user.get("weekly_income", 0.0)) + tick_net_income
-    _mark_business_dirty()
-
-
-async def _business_expire_trades_and_auctions() -> None:
-    state = get_business_state()
-    now_ts = _business_now_ts()
-    offers = state["trades"]["open"]
-    expired_trade_ids = [
-        trade_id
-        for trade_id, offer in offers.items()
-        if isinstance(offer, dict) and now_ts >= float(offer.get("expires_ts", 0.0))
-    ]
-    for trade_id in expired_trade_ids:
-        offers.pop(trade_id, None)
-
-    expired_auctions: list[tuple[str, int]] = []
-    for auction_id, auc in state["auctions"]["active"].items():
-        if not isinstance(auc, dict):
-            continue
-        if now_ts < float(auc.get("end_ts", 0.0)):
-            continue
-        expired_auctions.append((auction_id, int(auc.get("channel_id", 0) or 0)))
-    _mark_business_dirty()
-    for auction_id, channel_id in expired_auctions:
-        summary = await _business_settle_auction(auction_id, reason="expired")
-        channel = bot.get_channel(channel_id)
-        if isinstance(channel, discord.TextChannel):
-            try:
-                await channel.send(f"ðŸ {summary}")
-            except discord.HTTPException:
-                pass
-
-
-def _business_time_bucket_key(minutes: int) -> str:
-    window = max(1, int(minutes))
-    bucket = int(datetime.now(timezone.utc).timestamp() // (window * 60))
-    return str(bucket)
-
-
-def _business_cycle_bucket_key(days: int) -> str:
-    window = max(1, int(days))
-    bucket = int(datetime.now(timezone.utc).timestamp() // (window * 24 * 3600))
-    return str(bucket)
-
-
-def _business_settle_private_businesses() -> tuple[int, float]:
-    if not BUSINESS_ENABLE_PRIVATE_BUSINESSES:
-        return 0, 0.0
-    state = get_business_state()
-    registry = state.get("businesses", {}).get("registry", {})
-    profiles = state.get("businesses", {}).get("profiles", {})
-    if not isinstance(registry, dict) or not isinstance(profiles, dict):
-        return 0, 0.0
-    settled = 0
-    moved_cash = 0.0
-    for biz_id, biz in list(registry.items()):
-        if not isinstance(biz, dict):
-            continue
-        if str(biz.get("status", "active")) != "active":
-            continue
-        owner_id = int(biz.get("owner_id", 0) or 0)
-        if owner_id <= 0:
-            continue
-        owner = _business_get_user(owner_id)
-        biz_type = str(biz.get("type", "retail")).lower()
-        profile = profiles.get(biz_type) if isinstance(profiles.get(biz_type), dict) else profiles.get("retail", {})
-        if not isinstance(profile, dict):
-            profile = {}
-        level = max(1, int(biz.get("level", 1) or 1))
-        employees = max(0, int(biz.get("employees", 0) or 0))
-        revenue_base = float(profile.get("revenue", 2000.0) or 2000.0)
-        payroll_unit = float(profile.get("payroll", 260.0) or 260.0)
-        maintenance_base = float(profile.get("maintenance", 180.0) or 180.0)
-        gross = revenue_base * (1 + ((level - 1) * 0.35)) * (1 + (employees * 0.10))
-        gross *= random.uniform(0.88, 1.16)
-        payroll = payroll_unit * employees
-        maintenance = maintenance_base * max(1, level)
-        debt_interest = max(0.0, float(biz.get("debt", 0.0) or 0.0)) * 0.01
-        pre_tax = gross - payroll - maintenance - debt_interest
-        transfer_ratio = 0.74 if pre_tax > 0 else 0.0
-        payout = pre_tax * transfer_ratio
-        reserve_delta = pre_tax - payout
-        owner["cash"] = float(owner.get("cash", 0.0)) + payout
-        owner["weekly_income"] = float(owner.get("weekly_income", 0.0)) + max(0.0, payout)
-        owner["income_total"] = float(owner.get("income_total", 0.0)) + max(0.0, payout)
-        biz["cash_reserve"] = float(biz.get("cash_reserve", 0.0) or 0.0) + reserve_delta
-        if pre_tax < 0:
-            biz["debt"] = max(0.0, float(biz.get("debt", 0.0) or 0.0) + abs(pre_tax) * 0.75)
-            biz["stress_cycles"] = int(biz.get("stress_cycles", 0) or 0) + 1
-        else:
-            biz["stress_cycles"] = max(0, int(biz.get("stress_cycles", 0) or 0) - 1)
-            if float(biz.get("debt", 0.0) or 0.0) > 0 and float(biz.get("cash_reserve", 0.0) or 0.0) > 0:
-                repay = min(float(biz["debt"]), float(biz["cash_reserve"]) * 0.35)
-                biz["debt"] = max(0.0, float(biz["debt"]) - repay)
-                biz["cash_reserve"] = max(0.0, float(biz["cash_reserve"]) - repay)
-        threshold = max(12000.0, float(profile.get("expand_cost", 7000.0) or 7000.0) * (1 + (level * 0.5)))
-        if float(biz.get("debt", 0.0) or 0.0) > threshold and int(biz.get("stress_cycles", 0) or 0) >= 2:
-            biz["status"] = "liquidated"
-            liquidation_cash = max(0.0, float(biz.get("cash_reserve", 0.0) or 0.0) * 0.45)
-            owner["cash"] = float(owner.get("cash", 0.0)) + liquidation_cash
-            owner["business_ids"] = [x for x in owner.get("business_ids", []) if str(x) != str(biz_id)]
-            _business_add_ledger_entry(
-                action="business_liquidation",
-                user_id=owner_id,
-                amount=liquidation_cash,
-                details={"biz_id": str(biz_id), "debt": float(biz.get("debt", 0.0) or 0.0)},
-            )
-        settled += 1
-        moved_cash += payout
-    if settled > 0:
-        _mark_business_dirty()
-    return settled, moved_cash
-
-
-def _business_apply_weekly_tax_credit_cycle() -> tuple[int, float]:
-    state = get_business_state()
-    tax_state = state.get("tax", {})
-    if not isinstance(tax_state, dict):
-        tax_state = {}
-        state["tax"] = tax_state
-    users = state.get("users", {})
-    if not isinstance(users, dict):
-        return 0, 0.0
-    filings = 0
-    total_tax_added = 0.0
-    short_rate = _business_clamp_float(
-        float(tax_state.get("capital_gains_short_rate", BUSINESS_CAPITAL_GAINS_SHORT_RATE) or BUSINESS_CAPITAL_GAINS_SHORT_RATE),
-        0.0,
-        0.8,
-    )
-    long_rate = _business_clamp_float(
-        float(tax_state.get("capital_gains_long_rate", BUSINESS_CAPITAL_GAINS_LONG_RATE) or BUSINESS_CAPITAL_GAINS_LONG_RATE),
-        0.0,
-        0.8,
-    )
-    for user in users.values():
-        if not isinstance(user, dict):
-            continue
-        weekly_income = float(user.get("weekly_income", 0.0) or 0.0)
-        short_gains = float(user.get("weekly_realized_gains_short", 0.0) or 0.0)
-        long_gains = float(user.get("weekly_realized_gains_long", 0.0) or 0.0)
-        income_tax = _business_progressive_income_tax(max(0.0, weekly_income))
-        gains_tax = max(0.0, short_gains) * short_rate + max(0.0, long_gains) * long_rate
-        added = income_tax + gains_tax
-        if added > 0:
-            user["tax_liability"] = float(user.get("tax_liability", 0.0)) + added
-            total_tax_added += added
-            filings += 1
-        loans = user.get("loans", [])
-        has_overdue = False
-        severe = False
-        if isinstance(loans, list):
-            for loan in loans:
-                if not isinstance(loan, dict):
-                    continue
-                status = str(loan.get("status", "current"))
-                if status in {"overdue", "stressed", "default_watch"}:
-                    has_overdue = True
-                if status in {"stressed", "default_watch"}:
-                    severe = True
-        if severe:
-            _business_apply_credit_score_delta(user, -8)
-        elif has_overdue:
-            _business_apply_credit_score_delta(user, -4)
-        elif _business_debt_total(user) > 0:
-            _business_apply_credit_score_delta(user, 2)
-        user["weekly_income"] = 0.0
-        user["weekly_realized_gains_short"] = 0.0
-        user["weekly_realized_gains_long"] = 0.0
-    tax_state["last_weekly_cycle_key"] = _business_cycle_bucket_key(BUSINESS_WEEKLY_CYCLE_DAYS)
-    if filings > 0:
-        _mark_business_dirty()
-    return filings, total_tax_added
-
-
-async def run_business_hourly_tick(force: bool = False) -> bool:
-    if not BUSINESS_ENABLED:
-        return False
-    async with BUSINESS_TICK_LOCK:
-        market_key = _business_time_bucket_key(BUSINESS_MARKET_TICK_MINUTES)
-        event_key = _business_time_bucket_key(BUSINESS_WORLD_EVENT_INTERVAL_MINUTES)
-        weekly_key = _business_cycle_bucket_key(BUSINESS_WEEKLY_CYCLE_DAYS)
-        async with BUSINESS_STATE_LOCK:
-            state = get_business_state()
-            meta = state["meta"]
-            should_market = force or str(meta.get("last_market_tick_key", "")) != market_key
-            should_event = force or str(meta.get("last_world_event_tick_key", "")) != event_key
-            should_weekly = force or str(meta.get("last_weekly_cycle_key", "")) != weekly_key
-            if not should_market and not should_event and not should_weekly:
-                return False
-        if should_event:
-            try:
-                await _business_refresh_ai_dynamic()
-            except Exception as error:
-                print(f"[BUSINESS AI DIRECTOR ERROR] {error}")
-        async with BUSINESS_STATE_LOCK:
-            state = get_business_state()
-            meta = state["meta"]
-            if should_event and str(meta.get("last_world_event_tick_key", "")) != event_key:
-                meta["last_world_event_tick_key"] = event_key
-                _business_run_world_event_tick()
-            if should_market and str(meta.get("last_market_tick_key", "")) != market_key:
-                meta["last_market_tick_key"] = market_key
-                meta["last_tick_hour_key"] = _business_hour_key()
-                meta["last_tick_ts"] = _business_now_ts()
-                _business_tick_apply_market()
-                _business_tick_apply_properties_and_loans()
-            if should_weekly and str(meta.get("last_weekly_cycle_key", "")) != weekly_key:
-                meta["last_weekly_cycle_key"] = weekly_key
-                _business_settle_private_businesses()
-                _business_apply_weekly_tax_credit_cycle()
-            _mark_business_dirty()
-    return True
-
-
-def _business_take_daily_claim(user_id: int, guild_id: int | None = None) -> tuple[bool, float, int]:
-    user = _business_get_user(user_id)
-    now_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    daily = user.get("daily")
-    if not isinstance(daily, dict):
-        daily = {"day": "", "streak": 0}
-        user["daily"] = daily
-    if str(daily.get("day", "")) == now_day:
-        return False, 0.0, int(daily.get("streak", 0))
-    prev_day = str(daily.get("day", ""))
-    streak = int(daily.get("streak", 0))
-    if prev_day:
-        try:
-            prev_dt = datetime.strptime(prev_day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            delta_days = (datetime.now(timezone.utc).date() - prev_dt.date()).days
-            if delta_days == 1:
-                streak += 1
-            else:
-                streak = 1
-        except Exception:
-            streak = 1
-    else:
-        streak = 1
-    dynamic = _business_get_ai_dynamic(get_business_state())
-    shift_pct = _business_clamp_float(
-        float(dynamic.get("daily_claim_shift_pct", 0.0) or 0.0),
-        -0.25,
-        0.25,
-    )
-    base_claim = float(BUSINESS_DAILY_CLAIM) * (1 + shift_pct)
-    bonus_base = float(BUSINESS_DAILY_CLAIM_STREAK_BONUS) * (1 + (shift_pct * 0.45))
-    bonus = max(0.0, (streak - 1) * bonus_base)
-    amount = float(max(200.0, base_claim + bonus))
-    user["cash"] = float(user.get("cash", 0.0)) + amount
-    daily["day"] = now_day
-    daily["streak"] = streak
-    _business_add_ledger_entry(
-        action="daily_claim",
-        user_id=user_id,
-        amount=amount,
-        details={"streak": streak, "claim_shift_pct": shift_pct, "guild_id": guild_id},
-    )
-    _mark_business_dirty()
-    return True, amount, streak
-
-
-def _business_issue_loan(user_id: int, amount: float) -> tuple[bool, str]:
-    if amount <= 0:
-        return False, "Loan amount must be positive."
-    user = _business_get_user(user_id)
-    debt = _business_debt_total(user)
-    net = max(1.0, _business_networth(user_id))
-    credit_score = int(user.get("credit_score", 650) or 650)
-    debt_ratio = (debt + amount) / net
-    if debt_ratio > BUSINESS_MAX_DEBT_TO_NETWORTH:
-        return False, (
-            f"Loan denied. Debt ratio would be `{debt_ratio:.2f}` "
-            f"(max `{BUSINESS_MAX_DEBT_TO_NETWORTH:.2f}`)."
-        )
-    cap_multiplier = _business_clamp_float(0.60 + ((credit_score - 500) / 500), 0.55, 1.35)
-    cap = max(15000.0, net * cap_multiplier)
-    if amount > cap:
-        return False, f"Loan denied. Your current max is `{_business_money(cap)}`."
-    if credit_score < 540 and amount > (cap * 0.65):
-        return False, "Loan denied for risk. Repay current debt and improve credit score first."
-
-    score_penalty = max(0.0, (680 - credit_score) / 900)
-    loan_rate = float(BUSINESS_HOURLY_INTEREST_RATE) * (1 + score_penalty)
-    loan_rate = _business_clamp_float(loan_rate, 0.0004, 0.01)
-
-    loan_id = _business_next_id("loan")
-    issued = _business_now_ts()
-    loan = {
-        "id": loan_id,
-        "principal": float(amount),
-        "balance": float(amount),
-        "rate": float(loan_rate),
-        "issued_ts": issued,
-        "due_ts": issued + (7 * 24 * 3600),
-        "status": "current",
-        "overdue_hours": 0,
-        "overdue_minutes": 0,
-        "last_tick_ts": issued,
-    }
-    user.setdefault("loans", []).append(loan)
-    user["cash"] = float(user.get("cash", 0.0)) + amount
-    _business_apply_credit_score_delta(user, -2)
-    _business_add_ledger_entry(
-        action="loan_take",
-        user_id=user_id,
-        amount=amount,
-        details={"loan_id": loan_id},
-    )
-    _mark_business_dirty()
-    return True, loan_id
-
-
-async def _business_settle_auction(auction_id: str, *, reason: str) -> str:
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        auctions = state["auctions"]["active"]
-        auction = auctions.get(auction_id)
-        if not isinstance(auction, dict):
-            return "Auction not found."
-
-        seller_id = int(auction.get("seller_id", 0))
-        seller = _business_get_user(seller_id)
-        winner_id = int(auction.get("highest_bidder", 0) or 0)
-        bid_amount = float(auction.get("highest_bid", 0.0) or 0.0)
-        asset_type = str(auction.get("asset_type", ""))
-        asset_ref = str(auction.get("asset_ref", ""))
-        qty = int(auction.get("qty", 0) or 0)
-
-        winner_ok = winner_id > 0
-        if winner_ok:
-            winner = _business_get_user(winner_id)
-            winner_ok = float(winner.get("cash", 0.0)) >= bid_amount
-        else:
-            winner = None
-
-        summary = ""
-        if winner_ok and winner is not None and bid_amount > 0:
-            rates = _business_rates_for_guild(int(auction.get("guild_id", 0) or 0))
-            fee = bid_amount * max(0.0, float(rates["transaction_fee_rate"]))
-            winner["cash"] = float(winner.get("cash", 0.0)) - bid_amount
-            seller["cash"] = float(seller.get("cash", 0.0)) + max(0.0, bid_amount - fee)
-
-            if asset_type == "stock":
-                _business_add_stock_to_user(winner, asset_ref, qty, bid_amount)
-            elif asset_type == "property":
-                plot = state["real_estate"]["plots"].get(asset_ref)
-                if isinstance(plot, dict):
-                    plot["owner_id"] = str(winner_id)
-                    plot["listed_price"] = None
-                    plot["auction_lock"] = None
-                    winner_props = winner.setdefault("properties", [])
-                    if asset_ref not in winner_props:
-                        winner_props.append(asset_ref)
-                    seller["properties"] = [pid for pid in seller.get("properties", []) if pid != asset_ref]
-            _business_add_ledger_entry(
-                action="auction_settle",
-                user_id=winner_id,
-                amount=-bid_amount,
-                details={
-                    "auction_id": auction_id,
-                    "seller_id": seller_id,
-                    "asset_type": asset_type,
-                    "asset_ref": asset_ref,
-                    "qty": qty,
-                    "reason": reason,
-                },
-            )
-            summary = (
-                f"Auction `{auction_id}` won by <@{winner_id}> for `{_business_money(bid_amount)}`."
-            )
-        else:
-            if asset_type == "stock":
-                _business_add_stock_to_user(seller, asset_ref, qty, 0.0)
-            elif asset_type == "property":
-                plot = state["real_estate"]["plots"].get(asset_ref)
-                if isinstance(plot, dict):
-                    plot["owner_id"] = str(seller_id)
-                    plot["auction_lock"] = None
-                    seller_props = seller.setdefault("properties", [])
-                    if asset_ref not in seller_props:
-                        seller_props.append(asset_ref)
-            summary = f"Auction `{auction_id}` ended with no valid winner."
-
-        auctions.pop(auction_id, None)
-        _mark_business_dirty()
-        return summary
-
-
-async def _business_require_access(
-    ctx: commands.Context,
-    *,
-    require_mod: bool = False,
-    check_cooldown: bool = True,
-    mutate: bool = False,
-    allow_when_disabled: bool = False,
-) -> bool:
-    if ctx.guild is None:
-        await ctx.send("Business commands can only be used in a server.")
-        return False
-    if not allow_when_disabled and not get_guild_business_enabled(ctx.guild.id):
-        await ctx.send("Business mode is disabled in this server.")
-        return False
-    if require_mod:
-        if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-            await ctx.send("Only moderators can use this command.")
-            return False
-    elif check_cooldown:
-        now = time.monotonic()
-        last = BUSINESS_LAST_COMMAND_TS.get(ctx.author.id, 0.0)
-        if now - last < BUSINESS_COMMAND_COOLDOWN_SECONDS:
-            await ctx.send(
-                f"Slow down. Business command cooldown: `{BUSINESS_COMMAND_COOLDOWN_SECONDS}`s.",
-                delete_after=4,
-            )
-            return False
-        BUSINESS_LAST_COMMAND_TS[ctx.author.id] = now
-
-    if mutate and _business_is_user_frozen(ctx.author.id):
-        await ctx.send("Your business account is frozen by moderators.")
-        return False
-    return True
 
 
 async def purge_recent_bot_webhook_messages(
@@ -13070,360 +8649,8 @@ async def generate_argument_opening(topic: str, side: Literal["PRO", "ANTI"]) ->
     )
 
 
-BUSINESS_HELP_KB: list[dict[str, object]] = [
-    {
-        "id": "quickstart",
-        "title": "Quickstart: First 15 Minutes",
-        "keywords": (
-            "start game",
-            "beginner",
-            "how to start",
-            "new player",
-            "quickstart",
-            "first steps",
-        ),
-        "content": (
-            "1. Run `{PREFIX}balance` to initialize and check your wallet.\n"
-            "2. Run `{PREFIX}dailyclaim` for daily income.\n"
-            "3. Run `{PREFIX}stocks` and `{PREFIX}market` to see live prices and trend.\n"
-            "4. Start small: `{PREFIX}buy <symbol> <qty>` with low qty so you learn volatility.\n"
-            "5. Keep cash buffer (10-20%) instead of spending everything.\n"
-            "6. Check `{PREFIX}portfolio`, `{PREFIX}networth`, and `{PREFIX}credit` after each move.\n"
-            "7. When stable, add property with `{PREFIX}plots` + `{PREFIX}buyplot <id>`.\n"
-            "8. Optional growth: use `{PREFIX}takeloan <amount>` only if repayment is clear."
-        ),
-    },
-    {
-        "id": "market-basics",
-        "title": "Stocks, Commodities, and Crypto",
-        "keywords": (
-            "stocks",
-            "market",
-            "buy",
-            "sell",
-            "commodities",
-            "crypto",
-            "price",
-            "volatility",
-        ),
-        "content": (
-            "Use `{PREFIX}stocks` for stock list, `{PREFIX}commodities` for raw assets, and `{PREFIX}crypto` for high-risk assets.\n"
-            "Buy commands: `{PREFIX}buy`, `{PREFIX}buycommodity`, `{PREFIX}buycrypto`.\n"
-            "Sell commands: `{PREFIX}sell`, `{PREFIX}sellcommodity`, `{PREFIX}sellcrypto`.\n"
-            "Rules to remember: spread + fee on each order, exposure limits, and temporary halts during large crashes."
-        ),
-    },
-    {
-        "id": "real-estate",
-        "title": "Plots and Properties",
-        "keywords": (
-            "plot",
-            "property",
-            "real estate",
-            "buyplot",
-            "upgrade",
-            "sellproperty",
-            "rent",
-        ),
-        "content": (
-            "Discover land with `{PREFIX}plots`, then buy with `{PREFIX}buyplot <plot_id>`.\n"
-            "View owned assets using `{PREFIX}properties`.\n"
-            "Grow value using `{PREFIX}upgrade <plot_id>`.\n"
-            "Trade property using `{PREFIX}sellproperty <id> <price>` and `{PREFIX}buyproperty <id>`.\n"
-            "Properties add passive upside but also maintenance/tax pressure each cycle."
-        ),
-    },
-    {
-        "id": "loans-credit",
-        "title": "Loans, Debt, and Credit Score",
-        "keywords": (
-            "loan",
-            "takeloan",
-            "repay",
-            "debt",
-            "credit",
-            "interest",
-        ),
-        "content": (
-            "Check debt snapshot with `{PREFIX}loan` or `{PREFIX}debts`.\n"
-            "Borrow with `{PREFIX}takeloan <amount>`.\n"
-            "Repay with `{PREFIX}repay <amount>`.\n"
-            "Use `{PREFIX}credit` to track score and borrowing quality.\n"
-            "Late debt can trigger restrictions and liquidation; consistent repayment improves credit over time."
-        ),
-    },
-    {
-        "id": "taxes-income",
-        "title": "Taxes, Salary, and Filing",
-        "keywords": (
-            "tax",
-            "taxes",
-            "filetax",
-            "salary",
-            "income tax",
-            "capital gains",
-        ),
-        "content": (
-            "Check salary with `{PREFIX}salary` and tax status with `{PREFIX}taxes`.\n"
-            "Pay manually with `{PREFIX}filetax [amount]`.\n"
-            "Tax liability grows from gains/weekly cycles; leaving it too long hurts cashflow and risk profile.\n"
-            "Track broad economy pressure using `{PREFIX}economystatus`."
-        ),
-    },
-    {
-        "id": "private-businesses",
-        "title": "Private Businesses",
-        "keywords": (
-            "startbiz",
-            "business",
-            "mybiz",
-            "bizhire",
-            "bizfire",
-            "bizexpand",
-            "profit",
-        ),
-        "content": (
-            "Create with `{PREFIX}startbiz <type> <name>`.\n"
-            "View operations with `{PREFIX}mybiz`.\n"
-            "Manage team using `{PREFIX}bizhire` / `{PREFIX}bizfire`.\n"
-            "Scale with `{PREFIX}bizexpand`.\n"
-            "Weekly settlement applies revenue, payroll, maintenance, debt pressure, and tax effects."
-        ),
-    },
-    {
-        "id": "p2p-trading",
-        "title": "Player Trade and Auctions",
-        "keywords": (
-            "trade",
-            "auction",
-            "bid",
-            "trade_accept",
-            "trade_decline",
-            "auction_start",
-            "auctions",
-        ),
-        "content": (
-            "Direct trade: `{PREFIX}trade <@user> <cash|stock|property> <asset> <amount> [request_cash]`.\n"
-            "Finalize/deny with `{PREFIX}trade_accept <id>` or `{PREFIX}trade_decline <id>`.\n"
-            "Auction flow: `{PREFIX}auction_start ...`, `{PREFIX}bid <id> <amount>`, `{PREFIX}auctions`.\n"
-            "Auctions include anti-sniping extensions near close."
-        ),
-    },
-    {
-        "id": "status-analysis",
-        "title": "How to Track Progress",
-        "keywords": (
-            "status",
-            "progress",
-            "portfolio",
-            "networth",
-            "leaderboard",
-            "bizprofile",
-            "marketnews",
-            "ledger",
-        ),
-        "content": (
-            "Core health checks: `{PREFIX}portfolio`, `{PREFIX}networth`, `{PREFIX}credit`, `{PREFIX}taxes`.\n"
-            "Economy-level view: `{PREFIX}marketnews`, `{PREFIX}markethalt`, `{PREFIX}economystatus`.\n"
-            "Competitive stats: `{PREFIX}bizleaderboard [cash|networth|income]` and `{PREFIX}bizprofile [@user]`.\n"
-            "Audit recent transactions with `{PREFIX}ledger [@user]`."
-        ),
-    },
-    {
-        "id": "risk-controls",
-        "title": "Risk and Safety Controls",
-        "keywords": (
-            "halt",
-            "circuit breaker",
-            "frozen",
-            "admin",
-            "bizadmin",
-            "risk",
-            "liquidation",
-        ),
-        "content": (
-            "Circuit breakers pause severe drops (asset-level and market-level).\n"
-            "If debt escalates, the game can restrict trading and liquidate assets in a controlled order.\n"
-            "Moderators can use `{PREFIX}bizadmin ...` for freeze/grant/audit/reverse and market control actions."
-        ),
-    },
-]
-
-BUSINESS_HELP_QUERY_TERMS: tuple[str, ...] = (
-    "game",
-    "business",
-    "economy",
-    "market",
-    "buy",
-    "sell",
-    "trade",
-    "stock",
-    "stocks",
-    "commodity",
-    "commodities",
-    "crypto",
-    "plot",
-    "property",
-    "loan",
-    "debt",
-    "credit",
-    "tax",
-    "taxes",
-    "balance",
-    "dailyclaim",
-    "portfolio",
-    "networth",
-    "debts",
-    "salary",
-    "biz",
-    "auction",
-    "takeloan",
-    "repay",
-)
-
-BUSINESS_HELP_INTENT_TERMS: tuple[str, ...] = (
-    "help",
-    "guide",
-    "how",
-    "explain",
-    "tell",
-    "tutorial",
-    "walkthrough",
-    "setup",
-    "configure",
-    "start",
-    "begin",
-    "commands",
-    "cmd",
-    "tips",
-)
-
-
 def _help_tokenize(text: str) -> list[str]:
     return [tok.lower() for tok in WORD_PATTERN.findall(text.lower()) if len(tok) >= 2]
-
-
-def parse_business_help_query(text: str) -> str | None:
-    normalized = " ".join(text.lower().split()).strip()
-    if not normalized:
-        return None
-
-    if re.match(r"^(buy|sell)\s+[a-z0-9._-]+\s+\d+\b", normalized):
-        return None
-    if re.match(r"^(bid|repay|takeloan)\s+\d+\b", normalized):
-        return None
-    if re.match(r"^(buyplot|buyproperty)\s+[a-z0-9._-]+\b", normalized):
-        return None
-    if re.match(r"^sellproperty\s+[a-z0-9._-]+\s+\d+\b", normalized):
-        return None
-
-    has_domain = any(term in normalized for term in BUSINESS_HELP_QUERY_TERMS)
-    has_intent = any(term in normalized for term in BUSINESS_HELP_INTENT_TERMS)
-    asks_explanatory_what = bool(
-        re.search(r"^(what(?:'s| is| are)|tell me about)\b", normalized)
-    )
-    asks_personal_status = bool(re.search(r"\bwhat(?:'s| is)?\s+my\b", normalized))
-    asks_question = normalized.endswith("?")
-    question_has_help_cue = bool(
-        re.search(r"\b(how|what|why|when|where|can|should)\b", normalized)
-    )
-    if not has_domain:
-        return None
-    if asks_personal_status:
-        return None
-    if has_intent or asks_explanatory_what or (asks_question and question_has_help_cue):
-        return normalized
-    return None
-
-
-def retrieve_business_help_chunks(query: str, *, limit: int = 3) -> list[dict[str, object]]:
-    normalized = " ".join(query.lower().split()).strip()
-    query_tokens = set(_help_tokenize(normalized))
-    ranked: list[tuple[float, dict[str, object]]] = []
-
-    for chunk in BUSINESS_HELP_KB:
-        score = 0.0
-        keywords = chunk.get("keywords", ())
-        if isinstance(keywords, tuple):
-            for keyword in keywords:
-                kw = str(keyword).lower().strip()
-                if not kw:
-                    continue
-                if " " in kw:
-                    if kw in normalized:
-                        score += 6.0
-                    kw_tokens = set(_help_tokenize(kw))
-                    if kw_tokens and kw_tokens.issubset(query_tokens):
-                        score += 3.0
-                elif kw in query_tokens:
-                    score += 2.5
-
-        doc_text = f"{chunk.get('title', '')} {chunk.get('content', '')}"
-        overlap = len(query_tokens.intersection(_help_tokenize(doc_text)))
-        score += min(6.0, overlap * 0.8)
-
-        if str(chunk.get("id")) == "quickstart":
-            if {"start", "begin", "new", "first"}.intersection(query_tokens):
-                score += 8.0
-            if {"game", "economy", "business"}.intersection(query_tokens):
-                score += 2.0
-
-        if score > 0:
-            ranked.append((score, chunk))
-
-    if not ranked:
-        fallback = next((entry for entry in BUSINESS_HELP_KB if entry.get("id") == "quickstart"), None)
-        return [fallback] if fallback else []
-
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    selected = [item[1] for item in ranked[: max(1, limit)]]
-    if str(selected[0].get("id")) != "quickstart" and (
-        "start" in normalized or "begin" in normalized or "new player" in normalized
-    ):
-        quickstart = next((entry for entry in BUSINESS_HELP_KB if entry.get("id") == "quickstart"), None)
-        if quickstart is not None:
-            selected = [quickstart, *selected]
-    deduped: list[dict[str, object]] = []
-    seen_ids: set[str] = set()
-    for entry in selected:
-        entry_id = str(entry.get("id", ""))
-        if entry_id in seen_ids:
-            continue
-        seen_ids.add(entry_id)
-        deduped.append(entry)
-    return deduped[: max(1, limit)]
-
-
-def build_business_help_response(query: str, chunks: list[dict[str, object]]) -> str:
-    if not chunks:
-        return (
-            "Business help is available, but I could not map this query.\n"
-            f"Try `{PREFIX}help` and see the Business Commands section."
-        )
-
-    lines = [
-        f"Business guide for: `{query}`",
-        "",
-    ]
-    for chunk in chunks:
-        title = str(chunk.get("title", "Guide")).strip()
-        content = str(chunk.get("content", "")).strip().replace("{PREFIX}", PREFIX)
-        lines.append(f"**{title}**")
-        lines.append(content)
-        lines.append("")
-    lines.append(
-        f"Ask follow-ups naturally, for example: `bell explain loans`, "
-        f"`bell how do taxes work`, `bell how to grow faster safely`."
-    )
-    return "\n".join(lines).strip()
-
-
-async def send_business_help_query_response(
-    target: discord.abc.Messageable, query: str
-) -> None:
-    chunks = retrieve_business_help_chunks(query, limit=4)
-    response = build_business_help_response(query, chunks)
-    await send_chunked(target, response)
 
 
 def _sanitize_capabilities_catalog_payload(payload: Any) -> dict[str, Any]:
@@ -13511,7 +8738,7 @@ def load_capabilities_overrides(*, force: bool = False) -> dict[str, Any]:
     global CAPABILITIES_OVERRIDES_CACHE_MTIME
     ensure_data_files()
     now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    mtime = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     mtime_unchanged = abs(mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) < 1e-6
     if (
         not force
@@ -13520,19 +8747,15 @@ def load_capabilities_overrides(*, force: bool = False) -> dict[str, Any]:
         and (now - CAPABILITIES_OVERRIDES_CACHE_TS) < CAPABILITIES_CACHE_TTL_SECONDS
     ):
         return CAPABILITIES_OVERRIDES_CACHE
-    try:
-        raw = json.loads(CAPABILITIES_OVERRIDES_FILE.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as error:
-        print(f"[CAPABILITY OVERRIDES LOAD ERROR] {error}")
+    raw = STORAGE.get(CAPABILITIES_OVERRIDES_KEY)
+    if raw is None:
+        print("[CAPABILITY OVERRIDES LOAD ERROR] stored overrides are missing or unreadable; using defaults")
         raw = _default_capabilities_overrides_payload()
-        try:
-            CAPABILITIES_OVERRIDES_FILE.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-        except OSError:
-            pass
+        STORAGE.set(CAPABILITIES_OVERRIDES_KEY, raw)
     payload = _sanitize_capabilities_overrides_payload(raw)
     CAPABILITIES_OVERRIDES_CACHE = payload
     CAPABILITIES_OVERRIDES_CACHE_TS = now
-    CAPABILITIES_OVERRIDES_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    CAPABILITIES_OVERRIDES_CACHE_MTIME = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     return payload
 
 
@@ -13548,29 +8771,18 @@ def _capability_domain_from_command(command_name: str, aliases: list[str]) -> st
         "case", "override", "appeal", "modguard", "escalation", "wipe", "wipestop", "selfwipe",
     }
     music = {"join", "leave", "play", "skip", "pause", "resume", "stop", "queue", "nowplaying"}
-    business = {
-        "balance", "dailyclaim", "portfolio", "networth", "stocks", "market", "commodities",
-        "crypto", "buycommodity", "sellcommodity", "buycrypto", "sellcrypto", "startbiz",
-        "mybiz", "bizhire", "bizfire", "bizexpand", "salary", "taxes", "filetax", "credit",
-        "markethalt", "economystatus", "bizhelp", "guide", "buy", "sell", "plots", "buyplot",
-        "upgrade", "properties", "sellproperty", "buyproperty", "loan", "takeloan", "repay",
-        "debts", "trade", "trade_accept", "trade_decline", "auction_start", "bid", "auctions",
-        "bizleaderboard", "bizprofile", "marketnews", "ledger",
-    }
     ai = {
         "aimodel", "aimodels", "aireset", "psych", "myvibe", "vibe", "vibecheck", "roast",
-        "serverlore", "aicrush", "analyze", "lie_detector", "futureme", "rizzcoach", "argument",
+        "serverlore", "crush", "analyze", "lie_detector", "futureme", "rizzcoach", "argument",
         "debate", "ai", "ask", "aisummary", "catchup", "catchupchannel", "serverinsights",
     }
-    engagement = {"rank", "leaderboard", "streak", "daily", "quests", "event", "engagementhub", "autoloops", "questmode", "engagementtz", "engagementlimits"}
-    utility = {"help", "say", "cat", "cats", "food", "ping", "avatar", "userinfo", "serverinfo", "poll", "snipe", "remind", "setgenderroles", "genderroles", "cleargenderroles", "welcomeconcierge", "setintrochannel", "clearintrochannel"}
+    engagement = {"engagementhub", "autoloops", "engagementtz", "engagementlimits"}
+    utility = {"help", "guide", "say", "cat", "cats", "food", "ping", "avatar", "userinfo", "serverinfo", "poll", "snipe", "remind", "exclude", "wipefun", "welcomeconcierge", "setintrochannel", "clearintrochannel"}
 
     if token_set.intersection(moderation):
         return "moderation"
     if token_set.intersection(music):
         return "music"
-    if token_set.intersection(business):
-        return "business"
     if token_set.intersection(engagement):
         return "engagement"
     if token_set.intersection(ai):
@@ -13587,10 +8799,10 @@ def _capability_mod_only_from_command(command: commands.Command, command_name: s
         "pb", "pba", "clear", "bulkdelete", "kick", "ban", "unban", "mute", "unmute",
         "lock", "unlock", "slowmode", "warn", "warnings", "clearwarns", "setmodlog",
         "clearmodlog", "reloadbadwords", "automod", "aiguard", "aimodmode", "modqueue",
-        "case", "override", "modguard", "escalation", "setgenderroles", "genderroles",
-        "cleargenderroles", "welcomeconcierge", "setintrochannel", "clearintrochannel",
-        "engagementlimits", "engagementhub", "autoloops", "questmode", "engagementtz",
-        "markethalt", "serverinsights", "say", "wipe", "wipestop", "selfwipe",
+        "case", "override", "modguard", "escalation", "crushguess",
+        "welcomeconcierge", "setintrochannel", "clearintrochannel",
+        "engagementlimits", "engagementhub", "autoloops", "engagementtz",
+        "serverinsights", "say", "wipe", "wipestop", "selfwipe",
     }
     if command_name in known_mod_only:
         return True
@@ -13774,13 +8986,11 @@ def rebuild_capabilities_catalog(*, force_overrides_reload: bool = False) -> dic
                 "system_capabilities": system_caps,
             }
         )
-        try:
-            CAPABILITIES_CATALOG_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        except OSError as error:
-            print(f"[CAPABILITY CATALOG WRITE ERROR] {error}")
+        if not STORAGE.set(CAPABILITIES_CATALOG_KEY, payload):
+            print("[CAPABILITY CATALOG WRITE ERROR] could not persist the rebuilt catalog")
         CAPABILITIES_CATALOG_CACHE = payload
         CAPABILITIES_CATALOG_CACHE_TS = time.monotonic()
-        CAPABILITIES_CATALOG_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
+        CAPABILITIES_CATALOG_CACHE_MTIME = STORAGE.version(CAPABILITIES_CATALOG_KEY)
         return payload
     except Exception as error:
         print(f"[CAPABILITY CATALOG REBUILD ERROR] {error}")
@@ -13796,7 +9006,7 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     global CAPABILITIES_CATALOG_CACHE_MTIME
     ensure_data_files()
     now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
+    mtime = STORAGE.version(CAPABILITIES_CATALOG_KEY)
     mtime_unchanged = abs(mtime - CAPABILITIES_CATALOG_CACHE_MTIME) < 1e-6
     cache_fresh = (
         CAPABILITIES_CATALOG_CACHE is not None
@@ -13806,7 +9016,7 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and cache_fresh:
         return CAPABILITIES_CATALOG_CACHE
 
-    overrides_mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
+    overrides_mtime = STORAGE.version(CAPABILITIES_OVERRIDES_KEY)
     should_rebuild = (
         force_refresh
         or CAPABILITIES_CATALOG_CACHE is None
@@ -13818,16 +9028,15 @@ def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
             force_overrides_reload=(abs(overrides_mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) > 1e-6)
         )
 
-    try:
-        payload = json.loads(CAPABILITIES_CATALOG_FILE.read_text(encoding="utf-8"))
-        sanitized = _sanitize_capabilities_catalog_payload(payload)
-        CAPABILITIES_CATALOG_CACHE = sanitized
-        CAPABILITIES_CATALOG_CACHE_TS = now
-        CAPABILITIES_CATALOG_CACHE_MTIME = mtime
-        return sanitized
-    except (json.JSONDecodeError, OSError) as error:
-        print(f"[CAPABILITY CATALOG LOAD ERROR] {error}")
+    payload = STORAGE.get(CAPABILITIES_CATALOG_KEY)
+    if payload is None:
+        print("[CAPABILITY CATALOG LOAD ERROR] stored catalog is missing or unreadable; rebuilding")
         return rebuild_capabilities_catalog(force_overrides_reload=True)
+    sanitized = _sanitize_capabilities_catalog_payload(payload)
+    CAPABILITIES_CATALOG_CACHE = sanitized
+    CAPABILITIES_CATALOG_CACHE_TS = now
+    CAPABILITIES_CATALOG_CACHE_MTIME = mtime
+    return sanitized
 
 
 def parse_capability_query(text: str, catalog: dict[str, Any]) -> dict[str, Any] | None:
@@ -14181,7 +9390,7 @@ BOT_GUIDE_KB: list[dict[str, object]] = [
         "title": "Fun Social Features",
         "keywords": (
             "roast",
-            "aicrush",
+            "crush",
             "analyze",
             "vibe",
             "vibecheck",
@@ -14192,49 +9401,23 @@ BOT_GUIDE_KB: list[dict[str, object]] = [
             "argument",
         ),
         "content": (
-            f"Popular commands: `{PREFIX}roast`, `{PREFIX}aicrush`, `{PREFIX}analyze`, `{PREFIX}vibe`, `{PREFIX}vibecheck`.\n"
+            f"Popular commands: `{PREFIX}roast`, `{PREFIX}crush`, `{PREFIX}analyze`, `{PREFIX}vibe`, `{PREFIX}vibecheck`.\n"
             f"Other AI fun: `{PREFIX}serverlore`, `{PREFIX}futureme`, `{PREFIX}rizzcoach`, `{PREFIX}debate`, `{PREFIX}argument`.\n"
-            "Most fun commands also work conversationally when you address Bell."
+            "Most fun commands also work conversationally when you address Bell.\n"
+            f"Opt out of fun features any time with `{PREFIX}exclude`; delete your stored fun data with `{PREFIX}wipefun`."
         ),
     },
     {
-        "id": "engagement",
-        "title": "Engagement and XP",
+        "id": "recaps",
+        "title": "Recaps and insights",
         "keywords": (
-            "xp",
-            "rank",
-            "leaderboard",
-            "daily",
-            "quests",
-            "streak",
-            "event",
+            "recap",
+            "missed",
             "catchup",
             "serverinsights",
         ),
         "content": (
-            f"Progress commands: `{PREFIX}rank`, `{PREFIX}leaderboard`, `{PREFIX}streak`, `{PREFIX}daily`, `{PREFIX}quests`.\n"
-            f"Events: `{PREFIX}event start <trivia|hottake|caption>`, `{PREFIX}event status`, `{PREFIX}event stop`.\n"
             f"Recap/insights: `{PREFIX}catchup [hours]`, `{PREFIX}serverinsights [hours]` (mods only)."
-        ),
-    },
-    {
-        "id": "business",
-        "title": "Business Economy Guidance",
-        "keywords": (
-            "business",
-            "economy",
-            "stocks",
-            "loan",
-            "tax",
-            "plot",
-            "portfolio",
-            "networth",
-            "bizhelp",
-        ),
-        "content": (
-            f"Use `{PREFIX}bizhelp <question>` for detailed economy walkthroughs.\n"
-            "Natural examples: `bell how do I start the game`, `bell explain loans`, `bell how taxes work`.\n"
-            f"Core economy commands include `{PREFIX}balance`, `{PREFIX}dailyclaim`, `{PREFIX}portfolio`, `{PREFIX}buy`, `{PREFIX}sell`."
         ),
     },
 ]
@@ -14486,286 +9669,6 @@ async def handle_active_argument_mode_turn(message: discord.Message) -> bool:
     return True
 
 
-async def handle_business_conversational_request(message: discord.Message, text: str) -> bool:
-    if message.guild is None or not isinstance(message.author, discord.Member):
-        return False
-    if not get_guild_business_enabled(message.guild.id):
-        return False
-
-    lowered = " ".join(text.lower().split())
-
-    async def _cooldown_ok() -> bool:
-        now = time.monotonic()
-        last = BUSINESS_LAST_COMMAND_TS.get(message.author.id, 0.0)
-        if now - last < BUSINESS_COMMAND_COOLDOWN_SECONDS:
-            await message.channel.send(
-                f"Slow down. Business cooldown: `{BUSINESS_COMMAND_COOLDOWN_SECONDS}`s.",
-                delete_after=4,
-            )
-            return False
-        BUSINESS_LAST_COMMAND_TS[message.author.id] = now
-        return True
-
-    if re.search(r"\b(show|my)\b.*\bportfolio\b", lowered) or lowered in {"portfolio", "show portfolio"}:
-        if not await _cooldown_ok():
-            return True
-        async with BUSINESS_STATE_LOCK:
-            user = _business_get_user(message.author.id)
-            lines = _business_portfolio_lines(user)
-            cash = float(user.get("cash", 0.0))
-            stock_value = _business_portfolio_value(user)
-            commodity_value = _business_asset_portfolio_value(user, "commodity")
-            crypto_value = _business_asset_portfolio_value(user, "crypto")
-            total_assets = stock_value + commodity_value + crypto_value
-        owner_label = f"{message.author.mention} ({message.author.display_name})"
-        if not lines:
-            await message.channel.send(
-                f"**Portfolio - {owner_label}**\n"
-                f"Cash: `{_business_money(cash)}`\nNo stock holdings yet."
-            )
-        else:
-            await message.channel.send(
-                f"**Portfolio - {owner_label}**\n"
-                f"Cash: `{_business_money(cash)}` | Asset value: `{_business_money(total_assets)}`\n"
-                + "\n".join(lines)
-            )
-        return True
-
-    if "market summary" in lowered or lowered in {"market", "show market"}:
-        if not await _cooldown_ok():
-            return True
-        async with BUSINESS_STATE_LOCK:
-            news = str(get_business_state()["market"].get("last_news", "No market update yet."))
-        await message.channel.send(f"ðŸ“° **Market Summary**\n{news}")
-        return True
-
-    if re.search(r"\b(balance|net worth|networth)\b", lowered):
-        if not await _cooldown_ok():
-            return True
-        async with BUSINESS_STATE_LOCK:
-            user = _business_get_user(message.author.id)
-            cash = float(user.get("cash", 0.0))
-            debt = _business_debt_total(user)
-            net = _business_networth(message.author.id)
-        await message.channel.send(
-            f"ðŸ’¼ Cash `{_business_money(cash)}` | Debt `{_business_money(debt)}` | Net worth `{_business_money(net)}`"
-        )
-        return True
-
-    trade_match = re.search(r"\b(buy|sell)\s+(\d{1,6})\s+([a-z0-9]{2,14})\b", lowered)
-    if trade_match:
-        if _business_is_user_frozen(message.author.id):
-            await message.channel.send("Your business account is frozen by moderators.")
-            return True
-        if not await _cooldown_ok():
-            return True
-        action = trade_match.group(1).lower()
-        qty = int(trade_match.group(2))
-        token = trade_match.group(3)
-        asset_type, symbol = _business_resolve_trade_asset(token)
-        if asset_type is None or symbol is None:
-            await message.channel.send(f"Unknown asset `{token}`.")
-            return True
-        if _business_market_paused(message.guild.id):
-            await message.channel.send("Market is currently paused by admins.")
-            return True
-        async with BUSINESS_STATE_LOCK:
-            if action == "buy":
-                ok, msg, total = _business_execute_asset_buy(
-                    user_id=message.author.id,
-                    guild_id=message.guild.id,
-                    asset_type=asset_type,
-                    symbol=symbol,
-                    qty=qty,
-                    source="conversational",
-                )
-                if not ok:
-                    await message.channel.send(msg)
-                    return True
-                await message.channel.send(f"✅ {msg} Total `{_business_money(total)}`.")
-            else:
-                ok, msg, net = _business_execute_asset_sell(
-                    user_id=message.author.id,
-                    guild_id=message.guild.id,
-                    asset_type=asset_type,
-                    symbol=symbol,
-                    qty=qty,
-                    source="conversational",
-                )
-                if not ok:
-                    await message.channel.send(msg)
-                    return True
-                await message.channel.send(f"✅ {msg} Net `{_business_money(net)}`.")
-        return True
-
-    if "show my taxes" in lowered or lowered in {"taxes", "show taxes"}:
-        if not await _cooldown_ok():
-            return True
-        async with BUSINESS_STATE_LOCK:
-            user = _business_get_user(message.author.id)
-            liability = float(user.get("tax_liability", 0.0) or 0.0)
-            paid_total = float(user.get("taxes_paid_total", 0.0) or 0.0)
-        await message.channel.send(
-            f"🧾 Tax liability: `{_business_money(liability)}` | Paid total: `{_business_money(paid_total)}`"
-        )
-        return True
-
-    file_tax_match = re.search(r"\bfile\s*tax(?:es)?(?:\s+(\d{1,9}))?\b", lowered)
-    if file_tax_match:
-        if _business_is_user_frozen(message.author.id):
-            await message.channel.send("Your business account is frozen by moderators.")
-            return True
-        if not await _cooldown_ok():
-            return True
-        requested = float(file_tax_match.group(1)) if file_tax_match.group(1) else None
-        async with BUSINESS_STATE_LOCK:
-            user = _business_get_user(message.author.id)
-            liability = float(user.get("tax_liability", 0.0) or 0.0)
-            cash = float(user.get("cash", 0.0) or 0.0)
-            if liability <= 0:
-                await message.channel.send("You have no outstanding tax liability.")
-                return True
-            amount = liability if requested is None else max(0.0, requested)
-            paid = min(amount, liability, cash)
-            if paid <= 0:
-                await message.channel.send("Not enough cash to file taxes.")
-                return True
-            user["cash"] = cash - paid
-            user["tax_liability"] = max(0.0, liability - paid)
-            user["taxes_paid_total"] = float(user.get("taxes_paid_total", 0.0)) + paid
-            _business_add_ledger_entry(
-                action="tax_filing",
-                user_id=message.author.id,
-                amount=-paid,
-                details={"source": "conversational", "remaining_liability": float(user.get("tax_liability", 0.0))},
-            )
-            _mark_business_dirty()
-            remaining_liability = float(user.get("tax_liability", 0.0))
-        await message.channel.send(
-            f"✅ Tax payment recorded: `{_business_money(paid)}` | Remaining: `{_business_money(remaining_liability)}`"
-        )
-        return True
-
-    if "show my credit" in lowered or lowered in {"credit", "show credit"}:
-        if not await _cooldown_ok():
-            return True
-        async with BUSINESS_STATE_LOCK:
-            user = _business_get_user(message.author.id)
-            score = int(user.get("credit_score", 650) or 650)
-            debt = _business_debt_total(user)
-            net = _business_networth(message.author.id)
-        await message.channel.send(
-            f"📊 Credit score: `{score}` | Debt: `{_business_money(debt)}` | Net worth: `{_business_money(net)}`"
-        )
-        return True
-
-    start_biz_match = re.search(r"\bstart\s+(?:a\s+)?business\s+([a-z]+)(?:\s+(.+))?$", lowered)
-    if start_biz_match:
-        if not BUSINESS_ENABLE_PRIVATE_BUSINESSES:
-            await message.channel.send("Private businesses are disabled.")
-            return True
-        if _business_is_user_frozen(message.author.id):
-            await message.channel.send("Your business account is frozen by moderators.")
-            return True
-        if not await _cooldown_ok():
-            return True
-        biz_type = start_biz_match.group(1).strip().lower()
-        explicit_name = start_biz_match.group(2).strip() if start_biz_match.group(2) else ""
-        biz_name = explicit_name[:60] if explicit_name else f"{message.author.display_name}'s {biz_type.title()}"
-        async with BUSINESS_STATE_LOCK:
-            state = get_business_state()
-            profiles = state.get("businesses", {}).get("profiles", {})
-            profile = profiles.get(biz_type) if isinstance(profiles, dict) else None
-            if not isinstance(profile, dict):
-                await message.channel.send("Unknown business type.")
-                return True
-            user = _business_get_user(message.author.id)
-            setup_cost = float(profile.get("expand_cost", 7000.0) or 7000.0) * 0.65
-            if float(user.get("cash", 0.0)) < setup_cost:
-                await message.channel.send(f"Insufficient cash. Need `{_business_money(setup_cost)}`.")
-                return True
-            biz_id = _business_next_id("biz")
-            state["businesses"]["registry"][biz_id] = {
-                "id": biz_id,
-                "owner_id": message.author.id,
-                "name": biz_name,
-                "type": biz_type,
-                "level": 1,
-                "employees": 0,
-                "status": "active",
-                "debt": 0.0,
-                "cash_reserve": 0.0,
-                "base_value": setup_cost * 1.15,
-                "stress_cycles": 0,
-                "created_ts": _business_now_ts(),
-            }
-            user["cash"] = float(user.get("cash", 0.0)) - setup_cost
-            ids = list(user.get("business_ids", []))
-            ids.append(biz_id)
-            user["business_ids"] = ids
-            _business_add_ledger_entry(
-                action="business_start",
-                user_id=message.author.id,
-                amount=-setup_cost,
-                details={"biz_id": biz_id, "source": "conversational"},
-            )
-            _mark_business_dirty()
-        await message.channel.send(
-            f"🏢 Business started: **{biz_name}** (`{biz_id}`) | Cost `{_business_money(setup_cost)}`"
-        )
-        return True
-
-    loan_match = re.search(r"\b(take loan|takeloan|loan)\s+(\d{2,9})\b", lowered)
-    if loan_match:
-        if _business_is_user_frozen(message.author.id):
-            await message.channel.send("Your business account is frozen by moderators.")
-            return True
-        if not await _cooldown_ok():
-            return True
-        amount = float(loan_match.group(2))
-        loan_rate = None
-        async with BUSINESS_STATE_LOCK:
-            ok, data = _business_issue_loan(message.author.id, amount)
-            if ok:
-                user = _business_get_user(message.author.id)
-                for loan in user.get("loans", []):
-                    if isinstance(loan, dict) and str(loan.get("id")) == str(data):
-                        loan_rate = float(loan.get("rate", BUSINESS_HOURLY_INTEREST_RATE) or BUSINESS_HOURLY_INTEREST_RATE)
-                        break
-        if not ok:
-            await message.channel.send(data)
-            return True
-        await message.channel.send(
-            f"🏦 Loan approved (`{data}`) for `{_business_money(amount)}` at "
-            f"`{(loan_rate if loan_rate is not None else BUSINESS_HOURLY_INTEREST_RATE) * 100:.3f}%` hourly."
-        )
-        return True
-
-    repay_match = re.search(r"\brepay\s+(\d{2,9})\b", lowered)
-    if repay_match:
-        if _business_is_user_frozen(message.author.id):
-            await message.channel.send("Your business account is frozen by moderators.")
-            return True
-        if not await _cooldown_ok():
-            return True
-        amount = float(repay_match.group(1))
-        async with BUSINESS_STATE_LOCK:
-            paid, closed = _business_repay_loans_from_cash(
-                message.author.id,
-                amount,
-                source="conversational",
-            )
-        if paid <= 0:
-            await message.channel.send("No repayment executed.")
-        else:
-            await message.channel.send(
-                f"âœ… Repaid `{_business_money(paid)}`. Closed loans: `{closed}`."
-            )
-        return True
-
-    return False
-
-
 def _normalize_addressed_command_text(text: str) -> tuple[str, str]:
     normalized = " ".join(text.split()).strip()
     if not normalized:
@@ -14776,6 +9679,171 @@ def _normalize_addressed_command_text(text: str) -> tuple[str, str]:
         return "", ""
     rebuilt = f"{cleaned_head} {rest[0]}".strip() if rest else cleaned_head
     return cleaned_head, rebuilt
+
+
+def is_natural_command_blocked(command: commands.Command, name: str, root: str) -> bool:
+    """Moderation and admin commands never run from "bell ..." chat, only as real commands."""
+    if name in NATURAL_COMMAND_BLOCKLIST or root in NATURAL_COMMAND_BLOCKLIST:
+        return True
+    return _capability_mod_only_from_command(command, name) or _capability_mod_only_from_command(command, root)
+
+
+async def _replied_member(message: discord.Message) -> discord.Member | None:
+    ref = message.reference
+    if ref is None or ref.message_id is None or message.guild is None:
+        return None
+    replied = ref.resolved if isinstance(ref.resolved, discord.Message) else None
+    if replied is None:
+        try:
+            replied = await message.channel.fetch_message(ref.message_id)
+        except discord.HTTPException:
+            return None
+    author = replied.author
+    if isinstance(author, discord.Member):
+        return author
+    return message.guild.get_member(author.id)
+
+
+async def resolve_intent_target(message: discord.Message, target: str) -> discord.Member | None:
+    """Turn an intent's target hint (self, bot, mention, reply, name:x) into a member."""
+    guild = message.guild
+    if guild is None:
+        return None
+    if target == "self":
+        return message.author if isinstance(message.author, discord.Member) else None
+    if target == "bot":
+        return guild.me
+    if target == "mention":
+        for user in message.mentions:
+            if bot.user is not None and user.id == bot.user.id:
+                continue
+            member = user if isinstance(user, discord.Member) else guild.get_member(user.id)
+            if member is not None:
+                return member
+        return None
+    if target == "reply":
+        return await _replied_member(message)
+    if target.startswith("name:"):
+        query = target[5:]
+        members = [
+            (m.id, [m.display_name, m.name, getattr(m, "global_name", None) or ""])
+            for m in guild.members
+            if not m.bot
+        ]
+        member_id = bell_intents.match_member_name(query, members)
+        if member_id is None and " " in query:
+            member_id = bell_intents.match_member_name(query.split()[0], members)
+        return guild.get_member(member_id) if member_id else None
+    return None
+
+
+async def invoke_command_line(message: discord.Message, line: str) -> bool:
+    """Run `line` as if the author had typed it with the prefix."""
+    proxy = copy.copy(message)
+    proxy.content = f"{PREFIX}{line}"
+    ctx = await bot.get_context(proxy)
+    if ctx.command is None:
+        return False
+    await bot.invoke(ctx)
+    return True
+
+
+async def build_motivation(target: discord.Member, focus: str = "") -> str:
+    """A short pep talk from the AI, or an offline line when the AI is unavailable."""
+    if bell_persona.is_crisis(focus):
+        return (
+            f"{target.display_name}, I'm really glad you said something. You matter, and you don't "
+            "have to carry this alone. Please talk to someone you trust right now, or call a local "
+            "helpline (in India: Tele-MANAS 14416). I'm rooting for you."
+        )
+    focus_text = f"They want a boost for: {focus}. " if focus else ""
+    system = bell_intents.MOTIVATION_PROMPT.format(name=target.display_name, focus=focus_text)
+    try:
+        text = await request_ai_completion(
+            [{"role": "system", "content": system}, {"role": "user", "content": focus or "Motivate me."}],
+            max_tokens=160,
+            temperature=0.9,
+            policy_key="motivate",
+            include_fallback_notice=False,
+        )
+        text = (text or "").strip()
+        ok, _reason = bell_persona.check_reply(text)
+        if text and ok:
+            return text[:900]
+    except Exception as error:
+        print(f"[MOTIVATE] AI unavailable: {error}")
+    return bell_intents.motivation_fallback(random.randrange(1_000_000))
+
+
+async def send_motivation(
+    destination: discord.abc.Messageable, author: discord.Member, target: discord.Member, focus: str = ""
+) -> None:
+    text = await build_motivation(target, focus)
+    embed = discord.Embed(
+        title=f"💪 Pep talk for {target.display_name}",
+        description=text,
+        color=discord.Color.gold(),
+    )
+    if target.id != author.id:
+        embed.set_footer(text=f"Sent with love by {author.display_name}")
+    content = target.mention if target.id != author.id else None
+    await destination.send(
+        content=content,
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions(users=[target], everyone=False, roles=False),
+    )
+
+
+async def handle_natural_intent(message: discord.Message, addressed_text: str) -> bool:
+    """Everyday phrasing such as "bell show her pfp" or "bell who is my crush"."""
+    intent = bell_intents.parse(addressed_text)
+    if intent is None or message.guild is None or not isinstance(message.author, discord.Member):
+        return False
+    guild = message.guild
+    author = message.author
+
+    if intent.name == "setgender":
+        ok = crush_state.set_gender(guild.id, author.id, intent.arg)
+        crush_cache.clear_guild(guild.id)
+        note = "" if ok else " (Saving failed, so it may not survive a restart.)"
+        await message.reply(
+            f"Noted, you're **{intent.arg}** for the crush finder. Change it with `/setgender`.{note}",
+            mention_author=False,
+        )
+        return True
+    if intent.name == "serverinfo":
+        return await invoke_command_line(message, "serverinfo")
+
+    member = await resolve_intent_target(message, intent.target)
+    if member is None:
+        if intent.name == "userinfo":
+            return False  # "who is the best player?" is a chat question, not a lookup
+        if intent.target.startswith("name:"):
+            await message.reply(
+                f"I couldn't find a member called **{intent.target[5:]}**. Mention them or reply to their message.",
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            await message.reply(
+                "Whose? Reply to their message or mention them, like `bell show @name's pfp`.",
+                mention_author=False,
+            )
+        return True
+
+    if intent.name == "motivate":
+        if not await enforce_fun_rate_limit_message(message):
+            return True
+        async with message.channel.typing():
+            await send_motivation(message.channel, author, member, bell_intents.motivation_focus(addressed_text))
+        return True
+    if intent.name == "crush" and member.bot:
+        await message.reply("Bots don't have crushes. Well, I don't. Probably.", mention_author=False)
+        return True
+
+    command_name = {"avatar": "avatar", "crush": "crush", "userinfo": "userinfo"}[intent.name]
+    line = command_name if member.id == author.id else f"{command_name} {member.id}"
+    return await invoke_command_line(message, line)
 
 
 async def try_invoke_addressed_command(message: discord.Message, addressed_text: str) -> bool:
@@ -14789,10 +9857,9 @@ async def try_invoke_addressed_command(message: discord.Message, addressed_text:
 
     canonical = str(getattr(command, "name", command_name)).strip().lower()
     root = str(getattr(command, "qualified_name", canonical)).split()[0].strip().lower()
-    if canonical in NATURAL_COMMAND_BLOCKLIST or root in NATURAL_COMMAND_BLOCKLIST:
+    if is_natural_command_blocked(command, canonical, root):
         await message.channel.send(
-            f"For safety, natural-language command mode does not allow `{canonical}`. "
-            f"Use `{PREFIX}{canonical}` explicitly."
+            f"I don't run moderation commands from chat. Use `{PREFIX}{canonical}` explicitly."
         )
         return True
 
@@ -14804,10 +9871,9 @@ async def try_invoke_addressed_command(message: discord.Message, addressed_text:
 
     invoked_name = str(getattr(ctx.command, "name", "")).strip().lower()
     invoked_root = str(getattr(ctx.command, "qualified_name", invoked_name)).split()[0].strip().lower()
-    if invoked_name in NATURAL_COMMAND_BLOCKLIST or invoked_root in NATURAL_COMMAND_BLOCKLIST:
+    if is_natural_command_blocked(ctx.command, invoked_name, invoked_root):
         await message.channel.send(
-            f"For safety, natural-language command mode does not allow `{invoked_name}`. "
-            f"Use `{PREFIX}{invoked_name}` explicitly."
+            f"I don't run moderation commands from chat. Use `{PREFIX}{invoked_name}` explicitly."
         )
         return True
 
@@ -14842,6 +9908,11 @@ async def handle_conversational_request(message: discord.Message) -> bool:
 
     if addressed_text:
         try:
+            if await handle_natural_intent(message, addressed_text):
+                return True
+        except Exception as error:
+            print(f"[NATURAL INTENT ERROR] {error}")
+        try:
             if await try_invoke_addressed_command(message, addressed_text):
                 return True
         except Exception as error:
@@ -14852,19 +9923,6 @@ async def handle_conversational_request(message: discord.Message) -> bool:
             return True
     except Exception as error:
         print(f"[REPLY TRANSLATION ROUTER ERROR] {error}")
-
-    business_help_query = parse_business_help_query(text)
-    if business_help_query is not None:
-        if not await enforce_fun_rate_limit_message(message):
-            return True
-        await send_business_help_query_response(message.channel, business_help_query)
-        return True
-
-    try:
-        if await handle_business_conversational_request(message, text):
-            return True
-    except Exception as error:
-        print(f"[BUSINESS CONVERSATIONAL ERROR] {error}")
 
     capability_query_detected = False
     try:
@@ -14952,72 +10010,15 @@ async def handle_conversational_request(message: discord.Message) -> bool:
         await run_server_insights(message.channel, message.guild, insights_hours)
         return True
 
-    if NL_ENGAGEMENT_TRIGGERS:
-        missed_summary = (
-            re.search(r"\b(summarise|summarize|summary)\b", lowered) is not None
-            and re.search(r"\b(what i missed|missed)\b", lowered) is not None
-        )
-        if missed_summary:
-            if not await enforce_fun_rate_limit_message(message):
-                return True
-            await run_catchup_for_channel(message.channel, message.channel, 24)
+    missed_summary = (
+        re.search(r"\b(summarise|summarize|summary)\b", lowered) is not None
+        and re.search(r"\b(what i missed|missed)\b", lowered) is not None
+    )
+    if missed_summary:
+        if not await enforce_fun_rate_limit_message(message):
             return True
-
-        if "rank" in lowered:
-            snapshot = get_rank_snapshot(message.guild.id, message.author.id)
-            all_pos, all_total = get_user_rank_position(message.guild, message.author.id, "alltime")
-            await message.channel.send(
-                f"ðŸ… **Your Rank Snapshot**\n"
-                f"XP: `{snapshot['xp']}` (`{all_pos or '-'} / {all_total or '-'}`)\n"
-                f"Daily XP: `{snapshot['daily_xp']}` | Weekly: `{snapshot['weekly_points']}`\n"
-                f"Streak: `{snapshot['streak']}` (Best `{snapshot['best_streak']}`)"
-            )
-            return True
-
-        if "leaderboard" in lowered:
-            if not await enforce_fun_rate_limit_message(message):
-                return True
-            mode = "alltime"
-            if "daily" in lowered or "today" in lowered or "day" in lowered:
-                mode = "daily"
-            elif "weekly" in lowered or "week" in lowered:
-                mode = "weekly"
-            rows = build_leaderboard_rows(message.guild, normalize_leaderboard_mode(mode), limit=10)
-            if not rows:
-                await message.channel.send("Leaderboard is empty for now. Start chatting to earn XP.")
-                return True
-            title = {"daily": "Daily", "weekly": "Weekly", "alltime": "All-time"}[
-                normalize_leaderboard_mode(mode)
-            ]
-            lines = [
-                f"{idx}. **{name}** - `{score}`"
-                for idx, (_, name, score) in enumerate(rows, start=1)
-            ]
-            await message.channel.send(f"ðŸ“Š **{title} Leaderboard**\n" + "\n".join(lines))
-            return True
-
-        if re.search(r"\bstreak\b", lowered):
-            snapshot = get_rank_snapshot(message.guild.id, message.author.id)
-            await message.channel.send(
-                f"ðŸ”¥ **Your Streak**\n"
-                f"Current: `{snapshot['streak']}` day(s)\n"
-                f"Best: `{snapshot['best_streak']}` day(s)"
-            )
-            return True
-
-        if re.search(r"\b(daily|quests?)\b", lowered):
-            day_key, lines, completed_count, total_reward = get_user_quest_view(
-                message.guild.id, message.author.id
-            )
-            if not lines:
-                await message.channel.send("No quests configured right now.")
-                return True
-            await message.channel.send(
-                f"ðŸ—“ï¸ **Daily Quests ({day_key})**\n"
-                + "\n".join(lines)
-                + f"\n\nCompleted: `{completed_count}/{len(lines)}` | Potential reward: `{total_reward}` XP"
-            )
-            return True
+        await run_catchup_for_channel(message.channel, message.channel, 24)
+        return True
 
     summary_count = parse_conversation_summary_count(text)
     if summary_count is not None:
@@ -15809,6 +10810,8 @@ def should_try_fallback(status: int, raw_text: str, provider: str) -> bool:
 
 
 def friendly_ai_error(error: Exception | str) -> str:
+    if isinstance(error, groq_budget.GroqBudgetError):
+        return str(error)
     text = str(error).lower()
     if "circuit open" in text:
         return "AI is cooling down briefly after provider errors. Try again in under a minute."
@@ -15966,6 +10969,7 @@ async def request_groq_completion(
     fallback_models: list[str] | None = None,
     response_format: dict[str, Any] | None = None,
     include_fallback_notice: bool = True,
+    feature: str = "general",
     reasoning_effort: str | None = None,
 ) -> str:
     if not GROQ_API_KEY:
@@ -15989,9 +10993,15 @@ async def request_groq_completion(
             *[model for model in ordered_fallbacks if model not in models_to_try[:1]],
             *[model for model in models_to_try[1:] if model not in ordered_fallbacks],
         ]
-    last_error = "Groq request failed."
+    models_to_try = list(dict.fromkeys(models_to_try))
+    last_model = models_to_try[-1] if models_to_try else ""
+
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        for index, model_to_use in enumerate(models_to_try):
+
+        async def attempt(model_to_use: str) -> tuple[str, int | None]:
+            # Errors raised as ModelUnavailable/ModelRateLimited make the budget
+            # governor move on to the next model; anything else aborts.
+            is_last = model_to_use == last_model
             payload = {
                 "model": model_to_use,
                 "messages": messages,
@@ -16006,39 +11016,35 @@ async def request_groq_completion(
                 async with session.post(GROQ_API_URL, headers=headers, json=payload) as response:
                     raw_text = await response.text()
                     if response.status >= 400:
-                        last_error = (
+                        error_text = (
                             f"Groq API error `{response.status}` for `{model_to_use}`: "
                             f"{raw_text[:220]}"
                         )
-                        if index < len(models_to_try) - 1 and should_try_fallback(
-                            response.status, raw_text, "groq"
-                        ):
-                            continue
-                        raise RuntimeError(last_error)
+                        if response.status == 429:
+                            raise groq_budget.ModelRateLimited(
+                                error_text,
+                                retry_after=groq_budget.parse_retry_after(
+                                    response.headers.get("retry-after")
+                                ),
+                                daily=groq_budget.is_daily_limit_body(raw_text),
+                            )
+                        if not is_last and should_try_fallback(response.status, raw_text, "groq"):
+                            raise groq_budget.ModelUnavailable(error_text)
+                        raise RuntimeError(error_text)
                     try:
                         data = json.loads(raw_text)
                     except json.JSONDecodeError:
-                        last_error = f"Invalid JSON response from `{model_to_use}`."
-                        if index < len(models_to_try) - 1:
-                            continue
-                        raise RuntimeError(last_error)
+                        raise groq_budget.ModelUnavailable(
+                            f"Invalid JSON response from `{model_to_use}`."
+                        )
             except asyncio.TimeoutError:
-                last_error = f"Timeout from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Timeout from `{model_to_use}`.")
             except aiohttp.ClientError as exc:
-                last_error = f"Network error from `{model_to_use}`: {exc}"
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Network error from `{model_to_use}`: {exc}")
 
             choices = data.get("choices", [])
             if not choices:
-                last_error = f"No choices returned from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"No choices returned from `{model_to_use}`.")
 
             message = choices[0].get("message", {})
             content = message.get("content", "")
@@ -16053,19 +11059,27 @@ async def request_groq_completion(
                 content = str(content)
 
             if not content:
-                last_error = f"Empty text response from `{model_to_use}`."
-                if index < len(models_to_try) - 1:
-                    continue
-                raise RuntimeError(last_error)
+                raise groq_budget.ModelUnavailable(f"Empty text response from `{model_to_use}`.")
 
-            if include_fallback_notice and model_to_use != models_to_try[0]:
-                return f"[Fallback model: `{model_to_use}`]\n\n{content.strip()}"
-            return content.strip()
+            usage = data.get("usage") if isinstance(data, dict) else None
+            total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            return content.strip(), total_tokens if isinstance(total_tokens, int) else None
 
-    raise RuntimeError(last_error)
+        model_used, content = await GROQ_BUDGET.run(
+            models_to_try,
+            attempt,
+            feature=feature,
+            estimated_tokens=groq_budget.estimate_tokens(messages, max_tokens),
+        )
+
+    if include_fallback_notice and models_to_try and model_used != models_to_try[0]:
+        return f"[Fallback model: `{model_used}`]\n\n{content}"
+    return content
 
 
 def should_retry_ai_error(error: Exception | str) -> bool:
+    if isinstance(error, groq_budget.GroqBudgetError):
+        return False
     text = str(error).lower()
     markers = (
         "429",
@@ -16115,6 +11129,7 @@ async def request_ai_completion(
                         fallback_models=fallback_models,
                         response_format=response_format,
                         include_fallback_notice=include_fallback_notice,
+                        feature=normalized_key,
                     )
                 else:
                     output = await request_openrouter_completion(
@@ -16991,6 +12006,7 @@ async def apply_automod_action(
             action=action,
             moderator=bot.user,
         )
+    await agentic_on_automod_violation(message, action, reason)
 
 
 async def _send_automation_message(
@@ -17029,156 +12045,6 @@ async def _send_automation_message(
         return False
 
 
-async def maybe_run_daily_engagement_posts(guild: discord.Guild) -> None:
-    if not ENGAGEMENT_ENABLED:
-        return
-    if not get_guild_auto_loops_enabled(guild.id):
-        return
-    guild_state = get_guild_engagement_state(guild.id)
-    automation = guild_state.setdefault("automation", {})
-    day_key = _guild_day_key(guild.id)
-
-    if str(automation.get("icebreaker_day", "")) != day_key:
-        icebreaker = random.choice(ICEBREAKER_PROMPTS)
-        posted = await _send_automation_message(
-            guild,
-            f"ðŸ§Š **Daily Icebreaker**\n{icebreaker}",
-        )
-        if posted:
-            automation["icebreaker_day"] = day_key
-            _mark_engagement_dirty()
-
-    if str(automation.get("challenge_day", "")) != day_key:
-        challenge = random.choice(DAILY_CHALLENGES)
-        posted = await _send_automation_message(
-            guild,
-            f"ðŸŽ¯ **Daily Challenge**\n{challenge}\nUse `&daily` to track quest progress.",
-        )
-        if posted:
-            automation["challenge_day"] = day_key
-            _mark_engagement_dirty()
-
-
-async def maybe_run_recap_nudge(guild: discord.Guild) -> None:
-    if not ENGAGEMENT_ENABLED:
-        return
-    if not get_guild_auto_loops_enabled(guild.id):
-        return
-    guild_state = get_guild_engagement_state(guild.id)
-    automation = guild_state.setdefault("automation", {})
-    now = time.monotonic()
-    last_recap = float(automation.get("last_recap_ts", 0.0))
-    if now - last_recap < 6 * 60 * 60:
-        return
-
-    cutoff = _utc_now() - timedelta(hours=6)
-    active_channel: discord.TextChannel | None = None
-    best_window: list[WindowMessage] = []
-    for channel in get_readable_text_channels(guild)[:18]:
-        window = await get_channel_window_cached(
-            channel,
-            after=cutoff,
-            scan_limit=180,
-            cache_ttl_seconds=90,
-        )
-        if len(window) > len(best_window):
-            best_window = window
-            active_channel = channel
-    if active_channel is None or len(best_window) < 8:
-        return
-    recap = _build_recap_from_window(best_window[-120:])
-    target = active_channel if not AUTO_LOOP_HUB_CHANNEL_ONLY else None
-    posted = await _send_automation_message(
-        guild,
-        f"ðŸ§¾ **Mini Catch-up** (`#{active_channel.name}`)\n{recap}\nUse `&catchup 24` for full summary.",
-        prefer_channel=target,
-    )
-    if posted:
-        automation["last_recap_ts"] = now
-        _mark_engagement_dirty()
-
-
-async def maybe_run_thread_reviver(guild: discord.Guild) -> None:
-    if AUTO_LOOP_HUB_CHANNEL_ONLY:
-        return
-    if not ENGAGEMENT_ENABLED:
-        return
-    if not get_guild_auto_loops_enabled(guild.id):
-        return
-    guild_state = get_guild_engagement_state(guild.id)
-    automation = guild_state.setdefault("automation", {})
-    now = time.monotonic()
-    last_revive = float(automation.get("last_thread_revive_ts", 0.0))
-    if now - last_revive < 10 * 60 * 60:
-        return
-
-    me = guild.me
-    if me is None:
-        return
-    candidate: discord.Thread | None = None
-    for thread in list(guild.threads)[:25]:
-        if thread.locked or thread.archived:
-            continue
-        if not thread.permissions_for(me).send_messages:
-            continue
-        if getattr(thread, "message_count", 0) < 8:
-            continue
-        last_id = getattr(thread, "last_message_id", None)
-        if last_id is None:
-            continue
-        last_ts = discord.utils.snowflake_time(last_id).replace(tzinfo=timezone.utc).timestamp()
-        if time.time() - last_ts < 6 * 60 * 60:
-            continue
-        candidate = thread
-        break
-    if candidate is None:
-        return
-
-    if not can_send_automation_post(guild.id):
-        return
-    try:
-        await candidate.send(random.choice(THREAD_REVIVE_PROMPTS))
-    except discord.HTTPException:
-        return
-    automation["last_thread_revive_ts"] = now
-    _mark_engagement_dirty()
-
-
-async def run_engagement_automation_tick() -> None:
-    for guild in bot.guilds:
-        try:
-            await maybe_run_daily_engagement_posts(guild)
-            await maybe_run_recap_nudge(guild)
-            await maybe_run_thread_reviver(guild)
-        except Exception as error:
-            print(f"[ENGAGEMENT LOOP ERROR] guild={guild.id} error={error}")
-
-
-async def finalize_expired_events() -> None:
-    now = time.monotonic()
-    expired: list[int] = []
-    for guild_id, session in EVENT_SESSIONS.items():
-        ends_at = float(session.get("ends_at", 0.0))
-        if ends_at > 0 and now >= ends_at:
-            expired.append(guild_id)
-    for guild_id in expired:
-        guild = bot.get_guild(guild_id)
-        if guild is None:
-            EVENT_SESSIONS.pop(guild_id, None)
-            continue
-        await finalize_event_session(guild, reason="timer")
-
-
-@tasks.loop(seconds=float(ENGAGEMENT_STATE_FLUSH_SECONDS))
-async def engagement_state_flush_loop() -> None:
-    await flush_engagement_state()
-
-
-@tasks.loop(seconds=float(AICRUSH_STATE_FLUSH_SECONDS))
-async def aicrush_state_flush_loop() -> None:
-    await flush_aicrush_state()
-
-
 @tasks.loop(seconds=float(ALTFINDER_STATE_FLUSH_SECONDS))
 async def altfinder_state_flush_loop() -> None:
     await flush_altfinder_state()
@@ -17190,10 +12056,8 @@ async def socialintel_state_flush_loop() -> None:
 
 
 @tasks.loop(minutes=1.0)
-async def engagement_tick_loop() -> None:
-    await finalize_expired_events()
+async def heat_slowmode_loop() -> None:
     await release_expired_heat_slowmodes()
-    await run_engagement_automation_tick()
 
 
 @tasks.loop(seconds=30.0)
@@ -17214,20 +12078,12 @@ async def capabilities_catalog_refresh_loop() -> None:
         print(f"[CAPABILITY CATALOG REFRESH ERROR] {error}")
 
 
-@tasks.loop(seconds=float(BUSINESS_STATE_FLUSH_SECONDS))
-async def business_state_flush_loop() -> None:
-    await flush_business_state()
-
-
-@tasks.loop(minutes=1.0)
-async def business_tick_loop() -> None:
-    if not BUSINESS_ENABLED:
-        return
+@tasks.loop(minutes=10.0)
+async def birthday_loop() -> None:
     try:
-        await _business_expire_trades_and_auctions()
-        await run_business_hourly_tick()
+        await run_birthday_tick()
     except Exception as error:
-        print(f"[BUSINESS TICK ERROR] {error}")
+        print(f"[BIRTHDAY ERROR] {error}")
 
 
 @tasks.loop(minutes=3.0)
@@ -17236,11 +12092,6 @@ async def threadrevive_proactive_loop() -> None:
         await run_threadrevive_proactive_tick()
     except Exception as error:
         print(f"[THREADREVIVE PROACTIVE ERROR] {error}")
-
-
-@engagement_state_flush_loop.before_loop
-async def _before_engagement_flush_loop() -> None:
-    await bot.wait_until_ready()
 
 
 @altfinder_state_flush_loop.before_loop
@@ -17253,8 +12104,8 @@ async def _before_socialintel_flush_loop() -> None:
     await bot.wait_until_ready()
 
 
-@engagement_tick_loop.before_loop
-async def _before_engagement_tick_loop() -> None:
+@heat_slowmode_loop.before_loop
+async def _before_heat_slowmode_loop() -> None:
     await bot.wait_until_ready()
 
 
@@ -17273,19 +12124,17 @@ async def _before_capabilities_catalog_refresh_loop() -> None:
     await bot.wait_until_ready()
 
 
-@business_state_flush_loop.before_loop
-async def _before_business_flush_loop() -> None:
-    await bot.wait_until_ready()
-
-
-@business_tick_loop.before_loop
-async def _before_business_tick_loop() -> None:
-    await bot.wait_until_ready()
-
-
 @threadrevive_proactive_loop.before_loop
 async def _before_threadrevive_proactive_loop() -> None:
     await bot.wait_until_ready()
+
+
+@bot.event
+async def setup_hook() -> None:
+    # Runs once per process before the gateway connects and before on_ready syncs
+    # slash commands, so persistent views/commands are registered exactly once.
+    if confessions is not None:
+        confessions.register(bot)
 
 
 @bot.event
@@ -17323,13 +12172,10 @@ async def on_ready() -> None:
         except Exception as error:
             print(f"[SLASH SYNC ERROR] {error}")
         APP_COMMANDS_SYNCED = True
-    if ENGAGEMENT_ENABLED:
-        if not engagement_state_flush_loop.is_running():
-            engagement_state_flush_loop.start()
-        if not engagement_tick_loop.is_running():
-            engagement_tick_loop.start()
-    if not aicrush_state_flush_loop.is_running():
-        aicrush_state_flush_loop.start()
+    if confessions is not None:
+        confessions.start_maintenance(bot)
+    if not heat_slowmode_loop.is_running():
+        heat_slowmode_loop.start()
     if not altfinder_state_flush_loop.is_running():
         altfinder_state_flush_loop.start()
     if not socialintel_state_flush_loop.is_running():
@@ -17340,6 +12186,8 @@ async def on_ready() -> None:
         ai_mod_tick_loop.start()
     if not capabilities_catalog_refresh_loop.is_running():
         capabilities_catalog_refresh_loop.start()
+    if not agentic_tick_loop.is_running():
+        agentic_tick_loop.start()
     if DISCORD_ENABLE_PRESENCE_INTENT:
         for guild in bot.guilds:
             try:
@@ -17353,13 +12201,10 @@ async def on_ready() -> None:
                     _altfinder_sync_presence_snapshot(row, member, increment_history=False)
             except Exception as error:
                 print(f"[ALTFINDER PRESENCE BOOTSTRAP ERROR] guild={guild.id} error={error}")
+    if not birthday_loop.is_running():
+        birthday_loop.start()
     if THREADREVIVE_PROACTIVE_ENABLED and not threadrevive_proactive_loop.is_running():
         threadrevive_proactive_loop.start()
-    if BUSINESS_ENABLED:
-        if not business_state_flush_loop.is_running():
-            business_state_flush_loop.start()
-        if not business_tick_loop.is_running():
-            business_tick_loop.start()
 
 
 @bot.event
@@ -17408,9 +12253,51 @@ async def on_presence_update(before: discord.Member, after: discord.Member) -> N
         print(f"[SOCIALINTEL PRESENCE ERROR] guild={after.guild.id} user={after.id} error={error}")
 
 
+def _confession_prefixes() -> list[str]:
+    prefix = bot.command_prefix
+    if isinstance(prefix, str):
+        return [prefix]
+    if isinstance(prefix, (list, tuple, set, frozenset)):
+        return [p for p in prefix if isinstance(p, str) and p]
+    return [PREFIX]
+
+
+def is_prefix_confession_attempt(message: discord.Message) -> bool:
+    """True for `&confess ...`-style messages (configured prefix/aliases, any case/spacing)."""
+    command = bot.get_command("confess")
+    if confessions is None:
+        names = (command.name, *command.aliases) if command else ("confess", "confession")
+        text = (message.content or "").lstrip().lower()
+        for prefix in _confession_prefixes():
+            if text.startswith(prefix.lower()):
+                first = text[len(prefix):].lstrip().split(maxsplit=1)
+                return bool(first) and first[0] in names
+        return False
+    names = (command.name, *command.aliases) if command else confessions.PREFIX_COMMAND_NAMES
+    return confessions.looks_like_prefix_confession(message.content, _confession_prefixes(), names)
+
+
+async def send_prefix_confession_warning(channel: Any) -> None:
+    try:
+        warning = (
+            confessions.PREFIX_WARNING
+            if confessions is not None
+            else "Confessions are never taken as public messages. Delete that message if it was private."
+        )
+        await channel.send(warning, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+
+
 @bot.event
 async def on_message(message: discord.Message) -> None:
     if message.author.bot:
+        return
+
+    # Public confession attempts skip every indexer/AI/engagement handler below and
+    # never dispatch as commands; the text is not stored or forwarded anywhere.
+    if is_prefix_confession_attempt(message):
+        await send_prefix_confession_warning(message.channel)
         return
 
     if message.guild is None:
@@ -17533,11 +12420,6 @@ async def on_message(message: discord.Message) -> None:
         print(f"[AI GUARD PIPELINE ERROR] {error}")
 
     try:
-        index_aicrush_message(message, backfill=False)
-    except Exception as error:
-        print(f"[AICRUSH INDEX ERROR] {error}")
-
-    try:
         index_altfinder_message(message, backfill=False)
     except Exception as error:
         print(f"[ALTFINDER INDEX ERROR] {error}")
@@ -17553,13 +12435,9 @@ async def on_message(message: discord.Message) -> None:
         print(f"[CONVERSATIONAL COMMAND ERROR] {error}")
 
     try:
-        await process_event_message(message)
+        await maybe_presence_reply(message)
     except Exception as error:
-        print(f"[EVENT TRACK ERROR] {error}")
-    try:
-        apply_message_engagement_progress(message)
-    except Exception as error:
-        print(f"[ENGAGEMENT TRACK ERROR] {error}")
+        print(f"[PRESENCE ERROR] {type(error).__name__}: {error}")
 
     await bot.process_commands(message)
 
@@ -17568,6 +12446,8 @@ async def on_message(message: discord.Message) -> None:
 async def on_message_delete(message: discord.Message) -> None:
     if message.guild is None or message.author.bot:
         return
+    if is_prefix_confession_attempt(message):
+        return  # never snipe-able
 
     content = message.content.strip() if message.content else ""
     if not content and message.attachments:
@@ -17700,6 +12580,65 @@ async def _ai_mod_apply_override_action(
 async def help_command(ctx: commands.Context) -> None:
     text = (
         f"**Prefix:** `{PREFIX}`\n"
+        "**Just talk to Bell** (start with `bell` or mention it)\n"
+        "`bell show her pfp` (as a reply) / `bell show riya's avatar` / `bell show your pfp`\n"
+        "`bell who is my crush` / `bell crush her` / `bell who does @name like`\n"
+        "`bell I'm a girl` / `bell I'm a boy` - set your gender for the crush finder\n"
+        "`bell motivate me for my exam` / `bell motivate @friend`\n"
+        "`bell who is @name` / `bell server info`\n"
+        "Moderation commands never run from chat; use the real command.\n"
+        "\n"
+        "**Crush & Motivation**\n"
+        "`/crush [@member]` - Who they talk to most, and their likely crush with a crush score.\n"
+        "`/setgender male|female|clear` - Your gender for /crush (otherwise your gender roles are used).\n"
+        "`/nocrush` / `/crushme` - Opt out of (or back into) /crush.\n"
+        "`/motivate [@member] [about]` - A short pep talk.\n"
+        "\n"
+        "**Confessions** (slash commands only)\n"
+        "`/confess` - Private form for a moderator-reviewed anonymous confession.\n"
+        "`/confessions setup|status|disable|panel|requeue|resolve|help` - Manager controls.\n"
+        "\n"
+        "**Utility/Fun Commands**\n"
+        f"`{PREFIX}ping`\n"
+        f"`{PREFIX}avatar [@member]`\n"
+        f"`{PREFIX}userinfo [@member]`\n"
+        f"`{PREFIX}serverinfo`\n"
+        f"`{PREFIX}poll <question | option1 | option2 ...>` (2-10 options)\n"
+        f"`{PREFIX}snipe` - Show last deleted non-bot message in this channel.\n"
+        f"`{PREFIX}remind <minutes> <text>` - Sends you a DM reminder.\n"
+        f"`{PREFIX}guide [question]` - Natural-language guide for using Bell features.\n"
+        f"`{PREFIX}catchup [hours]` - Summarize what you missed in this channel.\n"
+        f"`{PREFIX}catchupchannel <#channel> [hours]` - Catch up another channel.\n"
+        f"`{PREFIX}cat` / `{PREFIX}food` - Send random cat or Indian veg food image.\n"
+        "\n"
+        "**AI Commands**\n"
+        f"`{PREFIX}ai <prompt>` - Ask AI with per-channel memory.\n"
+        f"`{PREFIX}aireset` - Clear AI memory for this channel.\n"
+        f"`{PREFIX}aimodel` - Show active AI provider/model.\n"
+        f"`{PREFIX}aimodels [limit]` - List currently available models from active provider.\n"
+        f"`{PREFIX}aisummary [count]` - Summarize recent channel messages.\n"
+        f"`{PREFIX}translate [text|message link]` - Translate mixed-language chat into English, or reply to a message and run it.\n"
+        f"`{PREFIX}serverinsights [hours]` - Mod-only engagement insights across channels.\n"
+        f"`{PREFIX}psych [start|stop|reset|status] [message]` - Listen-first psych mode (replies after pause, asks before advice).\n"
+        f"`{PREFIX}roast <@user> [soft|friendly|brutal]` - Personal roast from server-wide chat patterns.\n"
+        f"`{PREFIX}serverlore`, `{PREFIX}analyze <@user>`\n"
+        f"`{PREFIX}exclude` / `{PREFIX}include` - Opt out of (or back into) fun features. `{PREFIX}wipefun` - Delete your stored fun data.\n"
+        f"`{PREFIX}lie_detector <@user> <message>`, `{PREFIX}futureme`\n"
+        f"`{PREFIX}rizzcoach [smooth|funny|mysterious] <message>`\n"
+        f"`{PREFIX}argument <topic>` - starts persistent argument mode (`bell stop argument` to end).\n"
+        f"`{PREFIX}debate <@user> <topic>`\n"
+        "\n"
+        "**Vibe Commands**\n"
+        f"`{PREFIX}myvibe [count]` - Analyze your own recent messages in this channel.\n"
+        f"`{PREFIX}vibe <@user> [count]` - Analyze user messages in this channel.\n"
+        f"`{PREFIX}vibecheck <@user>` - Fun short vibe stats from last 200 messages.\n"
+        "\n"
+        "**Music Commands**\n"
+        f"`{PREFIX}join` / `{PREFIX}leave`\n"
+        f"`{PREFIX}play <youtube/spotify link or search>`\n"
+        f"`{PREFIX}skip`, `{PREFIX}pause`, `{PREFIX}resume`, `{PREFIX}stop`\n"
+        f"`{PREFIX}queue`, `{PREFIX}nowplaying`\n"
+        "\n"
         "**Moderation Commands**\n"
         f"`{PREFIX}pb` - Delete bot/webhook messages from the most recent 20 messages in this channel.\n"
         f"`{PREFIX}pba` - Delete all bot/webhook messages from this channel.\n"
@@ -17719,8 +12658,6 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}clearwarns <@member>`\n"
         f"`{PREFIX}setmodlog [#channel]` - Set mod-log channel (defaults to current channel).\n"
         f"`{PREFIX}clearmodlog` - Disable mod-log for this server.\n"
-        f"`{PREFIX}setgenderroles <@male_role> <@female_role>` - Set role mapping for `aicrush`.\n"
-        f"`{PREFIX}genderroles` / `{PREFIX}cleargenderroles`\n"
         f"`{PREFIX}welcomeconcierge <on|off|status>` - Control AI welcome onboarding DMs.\n"
         f"`{PREFIX}setintrochannel [#channel]` / `{PREFIX}clearintrochannel`\n"
         f"`{PREFIX}automod <on|off|toggle|status>` - Enable or disable AutoMod in this server.\n"
@@ -17730,76 +12667,15 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{PREFIX}modqueue [open|mine|stats]`, `{PREFIX}case <case_id>`\n"
         f"`{PREFIX}override <case_id> <none|warn|timeout|ban>`, `{PREFIX}appeal <case_id> <reason>`\n"
         f"`{PREFIX}funmode <spicy|balanced|wholesome|status>`\n"
-        f"`{PREFIX}engagementlimits <on|off|status>`\n"
         f"`{PREFIX}escalation <on|off|status>` - AutoMod warn/timeout ladder.\n"
         f"`{PREFIX}modguard <on|off|status>` - Heat-based temporary slowmode protection.\n"
         f"`{PREFIX}engagementhub <#channel|status|clear>`\n"
         f"`{PREFIX}autoloops <on|off|status>` - Daily icebreaker/challenge and recap loops.\n"
-        f"`{PREFIX}questmode <on|off|status>` - Enable/disable daily quest tracking.\n"
         f"`{PREFIX}engagementtz <IANA timezone>` - Example: `Asia/Kolkata`.\n"
         f"`{PREFIX}reloadbadwords` - Reload `data/bad_words.txt`.\n"
         f"`{PREFIX}say <message>` - Moderator echo command (deletes your command message).\n"
         "\n"
-        "**Utility/Fun Commands**\n"
-        f"`{PREFIX}ping`\n"
-        f"`{PREFIX}avatar [@member]`\n"
-        f"`{PREFIX}userinfo [@member]`\n"
-        f"`{PREFIX}serverinfo`\n"
-        f"`{PREFIX}poll <question | option1 | option2 ...>` (2-10 options)\n"
-        f"`{PREFIX}snipe` - Show last deleted non-bot message in this channel.\n"
-        f"`{PREFIX}remind <minutes> <text>` - Sends you a DM reminder.\n"
-        f"`{PREFIX}guide [question]` - Natural-language guide for using Bell features.\n"
-        f"`{PREFIX}catchup [hours]` - Summarize what you missed in this channel.\n"
-        f"`{PREFIX}catchupchannel <#channel> [hours]` - Catch up another channel.\n"
-        f"`{PREFIX}cat` / `{PREFIX}food` - Send random cat or Indian veg food image.\n"
-        f"`{PREFIX}rank`, `{PREFIX}leaderboard [daily|weekly|alltime]`\n"
-        f"`{PREFIX}streak`, `{PREFIX}daily`, `{PREFIX}quests`\n"
-        f"`{PREFIX}event start <trivia|hottake|caption>`, `{PREFIX}event stop`, `{PREFIX}event status`\n"
-        "\n"
-        "**Business Commands**\n"
-        f"`{PREFIX}balance`, `{PREFIX}dailyclaim`, `{PREFIX}portfolio`, `{PREFIX}networth`\n"
-        f"`{PREFIX}stocks`, `{PREFIX}market [symbol]`, `{PREFIX}buy <symbol> <qty>`, `{PREFIX}sell <symbol> <qty>`\n"
-        f"`{PREFIX}commodities`, `{PREFIX}buycommodity <symbol> <qty>`, `{PREFIX}sellcommodity <symbol> <qty>`\n"
-        f"`{PREFIX}crypto`, `{PREFIX}buycrypto <symbol> <qty>`, `{PREFIX}sellcrypto <symbol> <qty>`\n"
-        f"`{PREFIX}plots`, `{PREFIX}buyplot <plot_id>`, `{PREFIX}upgrade <property_id>`, `{PREFIX}properties`\n"
-        f"`{PREFIX}sellproperty <id> <price>`, `{PREFIX}buyproperty <id>`\n"
-        f"`{PREFIX}loan`, `{PREFIX}takeloan <amount>`, `{PREFIX}repay <amount>`, `{PREFIX}debts`\n"
-        f"`{PREFIX}startbiz <type> <name>`, `{PREFIX}mybiz`, `{PREFIX}bizhire <id> <count>`, `{PREFIX}bizfire <id> <count>`, `{PREFIX}bizexpand <id>`\n"
-        f"`{PREFIX}salary`, `{PREFIX}taxes`, `{PREFIX}filetax [amount]`, `{PREFIX}credit`, `{PREFIX}markethalt`, `{PREFIX}economystatus`\n"
-        f"`{PREFIX}trade <@user> <cash|stock|property> <asset> <amount> [request_cash]`\n"
-        f"`{PREFIX}trade_accept <id>`, `{PREFIX}trade_decline <id>`\n"
-        f"`{PREFIX}auction_start <stock|property> <id> <start_price> <duration_min> [qty]`, `{PREFIX}bid <id> <amount>`, `{PREFIX}auctions`\n"
-        f"`{PREFIX}bizleaderboard [cash|networth|income]`, `{PREFIX}bizprofile [@user]`, `{PREFIX}marketnews`, `{PREFIX}ledger [@user]`\n"
-        f"`{PREFIX}bizhelp [question]` - Game guide in natural language (example: `how do I start`).\n"
-        f"`{PREFIX}bizadmin <...>` - mod-only economy controls.\n"
-        "Conversational examples: `bell how do I start the game`, `bell explain loans`, `bell how taxes work`.\n"
-        "\n"
-        "**AI Commands**\n"
-        f"`{PREFIX}ai <prompt>` - Ask AI with per-channel memory.\n"
-        f"`{PREFIX}aireset` - Clear AI memory for this channel.\n"
-        f"`{PREFIX}aimodel` - Show active AI provider/model.\n"
-        f"`{PREFIX}aimodels [limit]` - List currently available models from active provider.\n"
-        f"`{PREFIX}aisummary [count]` - Summarize recent channel messages.\n"
-        f"`{PREFIX}translate [text|message link]` - Translate mixed-language chat into English, or reply to a message and run it.\n"
-        f"`{PREFIX}serverinsights [hours]` - Mod-only engagement insights across channels.\n"
-        f"`{PREFIX}psych [start|stop|reset|status] [message]` - Listen-first psych mode (replies after pause, asks before advice).\n"
-        f"`{PREFIX}roast <@user> [soft|friendly|brutal]` - Personal roast from server-wide chat patterns.\n"
-        f"`{PREFIX}serverlore`, `{PREFIX}aicrush <@user>`, `{PREFIX}analyze <@user>`\n"
-        f"`{PREFIX}lie_detector <@user> <message>`, `{PREFIX}futureme`\n"
-        f"`{PREFIX}rizzcoach [smooth|funny|mysterious] <message>`\n"
-        f"`{PREFIX}argument <topic>` - starts persistent argument mode (`bell stop argument` to end).\n"
-        f"`{PREFIX}debate <@user> <topic>`\n"
-        "\n"
-        "**Vibe Commands**\n"
-        f"`{PREFIX}myvibe [count]` - Analyze your own recent messages in this channel.\n"
-        f"`{PREFIX}vibe <@user> [count]` - Analyze user messages in this channel.\n"
-        f"`{PREFIX}vibecheck <@user>` - Fun short vibe stats from last 200 messages.\n"
-        "\n"
-        "**Music Commands**\n"
-        f"`{PREFIX}join` / `{PREFIX}leave`\n"
-        f"`{PREFIX}play <youtube/spotify link or search>`\n"
-        f"`{PREFIX}skip`, `{PREFIX}pause`, `{PREFIX}resume`, `{PREFIX}stop`\n"
-        f"`{PREFIX}queue`, `{PREFIX}nowplaying`\n"
+        f"`{PREFIX}crushguess <on|off|status>` - Switch /crush on or off for this server (on by default).\n"
     )
     await send_chunked(ctx, text)
 
@@ -17835,44 +12711,6 @@ async def clear_modlog_channel(ctx: commands.Context) -> None:
         del config[guild_key]["mod_log_channel_id"]
         save_mod_config(config)
     await ctx.send("Mod-log channel disabled for this server.")
-
-
-@bot.command(name="setgenderroles")
-@commands.has_permissions(manage_guild=True)
-async def set_gender_roles(
-    ctx: commands.Context, male_role: discord.Role, female_role: discord.Role
-) -> None:
-    if male_role.id == female_role.id:
-        await ctx.send("Male and female roles must be different.")
-        return
-    set_guild_gender_role_ids(ctx.guild.id, [male_role.id], [female_role.id])
-    await ctx.send(
-        f"Gender roles configured for this server.\n"
-        f"Male role: {male_role.mention}\n"
-        f"Female role: {female_role.mention}"
-    )
-
-
-@bot.command(name="genderroles")
-@commands.has_permissions(manage_guild=True)
-async def gender_roles_status(ctx: commands.Context) -> None:
-    male_ids, female_ids = get_guild_gender_role_ids(ctx.guild.id)
-    male_roles = [ctx.guild.get_role(role_id) for role_id in sorted(male_ids)]
-    female_roles = [ctx.guild.get_role(role_id) for role_id in sorted(female_ids)]
-    male_text = ", ".join(role.mention for role in male_roles if role) or "(not set)"
-    female_text = ", ".join(role.mention for role in female_roles if role) or "(not set)"
-    await ctx.send(
-        f"Configured gender role mapping:\n"
-        f"Male: {male_text}\n"
-        f"Female: {female_text}"
-    )
-
-
-@bot.command(name="cleargenderroles")
-@commands.has_permissions(manage_guild=True)
-async def clear_gender_roles(ctx: commands.Context) -> None:
-    clear_guild_gender_role_ids(ctx.guild.id)
-    await ctx.send("Cleared server-specific gender role mapping.")
 
 
 @bot.command(name="welcomeconcierge")
@@ -18096,7 +12934,7 @@ async def roastlevel_command(ctx: commands.Context, level: str | None = None) ->
     await ctx.send(f"Roast level set to `{normalized}`.")
 
 
-@bot.hybrid_command(name="aimodmode")
+@bot.command(name="aimodmode")
 @commands.guild_only()
 async def aimodmode_command(ctx: commands.Context, mode: str) -> None:
     if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
@@ -18460,28 +13298,6 @@ async def autoloops_command(ctx: commands.Context, mode: str | None = None) -> N
     await ctx.send(f"Automation loops are now **{'enabled' if new_state else 'disabled'}**.")
 
 
-@bot.command(name="questmode")
-@commands.guild_only()
-async def questmode_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change quest mode.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_quest_mode_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(f"Quest mode is currently **{'enabled' if current else 'disabled'}**.")
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}questmode <on|off|status>`")
-        return
-    set_guild_quest_mode_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"Quest mode is now **{'enabled' if new_state else 'disabled'}**.")
-
-
 @bot.command(name="engagementtz")
 @commands.guild_only()
 async def engagementtz_command(ctx: commands.Context, *, tz_name: str | None = None) -> None:
@@ -18670,2107 +13486,11 @@ async def remind_command(ctx: commands.Context, minutes: int, *, reminder_text: 
     asyncio.create_task(fire_reminder())
 
 
-@bot.hybrid_command(name="rank")
-@commands.cooldown(3, 25, commands.BucketType.user)
-@commands.guild_only()
-async def rank_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    target = member or ctx.author
-    snapshot = get_rank_snapshot(ctx.guild.id, target.id)
-    all_pos, all_total = get_user_rank_position(ctx.guild, target.id, "alltime")
-    day_pos, day_total = get_user_rank_position(ctx.guild, target.id, "daily")
-    week_pos, week_total = get_user_rank_position(ctx.guild, target.id, "weekly")
-
-    await ctx.send(
-        f"ðŸ… **Rank for {target.display_name}**\n"
-        f"XP: `{snapshot['xp']}` (Rank: `{all_pos or '-'} / {all_total or '-'}`)\n"
-        f"Daily XP: `{snapshot['daily_xp']}` (Rank: `{day_pos or '-'} / {day_total or '-'}`)\n"
-        f"Weekly points: `{snapshot['weekly_points']}` (Rank: `{week_pos or '-'} / {week_total or '-'}`)\n"
-        f"Streak: `{snapshot['streak']}` days (Best: `{snapshot['best_streak']}`)\n"
-        f"Event points: `{snapshot['event_points']}`"
-    )
-
-
-@bot.hybrid_command(name="leaderboard")
-@commands.cooldown(2, 30, commands.BucketType.user)
-@commands.guild_only()
-async def leaderboard_command(ctx: commands.Context, mode: str = "alltime") -> None:
-    if not await enforce_fun_rate_limit_ctx(ctx):
-        return
-    normalized = normalize_leaderboard_mode(mode)
-    rows = build_leaderboard_rows(ctx.guild, normalized, limit=10)
-    if not rows:
-        await ctx.send("Leaderboard is empty for now. Start chatting to earn XP.")
-        return
-
-    title = {"daily": "Daily", "weekly": "Weekly", "alltime": "All-time"}[normalized]
-    lines = [
-        f"{idx}. **{name}** - `{score}`"
-        for idx, (_, name, score) in enumerate(rows, start=1)
-    ]
-    await ctx.send(
-        f"ðŸ“Š **{title} Leaderboard**\n" + "\n".join(lines)
-    )
-
-
-@bot.hybrid_command(name="streak")
-@commands.cooldown(3, 20, commands.BucketType.user)
-@commands.guild_only()
-async def streak_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    target = member or ctx.author
-    snapshot = get_rank_snapshot(ctx.guild.id, target.id)
-    await ctx.send(
-        f"ðŸ”¥ **Streak for {target.display_name}**\n"
-        f"Current streak: `{snapshot['streak']}` day(s)\n"
-        f"Best streak: `{snapshot['best_streak']}` day(s)"
-    )
-
-
-@bot.hybrid_command(name="daily")
-@commands.cooldown(2, 20, commands.BucketType.user)
-@commands.guild_only()
-async def daily_command(ctx: commands.Context) -> None:
-    if not ENGAGEMENT_ENABLED:
-        await ctx.send("Engagement mode is currently disabled.")
-        return
-    if not get_guild_quest_mode_enabled(ctx.guild.id):
-        await ctx.send("Quest mode is disabled in this server.")
-        return
-    day_key, lines, completed_count, total_reward = get_user_quest_view(ctx.guild.id, ctx.author.id)
-    if not lines:
-        await ctx.send("No quests configured right now.")
-        return
-    await ctx.send(
-        f"ðŸ—“ï¸ **Daily Quests ({day_key})**\n"
-        + "\n".join(lines)
-        + f"\n\nCompleted: `{completed_count}/{len(lines)}` | Potential reward: `{total_reward}` XP"
-    )
-
-
-@bot.hybrid_command(name="quests")
-@commands.cooldown(2, 20, commands.BucketType.user)
-@commands.guild_only()
-async def quests_command(ctx: commands.Context) -> None:
-    if not ENGAGEMENT_ENABLED:
-        await ctx.send("Engagement mode is currently disabled.")
-        return
-    if not get_guild_quest_mode_enabled(ctx.guild.id):
-        await ctx.send("Quest mode is disabled in this server.")
-        return
-    day_key, lines, completed_count, total_reward = get_user_quest_view(ctx.guild.id, ctx.author.id)
-    if not lines:
-        await ctx.send("No quests configured right now.")
-        return
-    await ctx.send(
-        f"ðŸ—“ï¸ **Daily Quests ({day_key})**\n"
-        + "\n".join(lines)
-        + f"\n\nCompleted: `{completed_count}/{len(lines)}` | Potential reward: `{total_reward}` XP"
-    )
-
-
-@bot.hybrid_command(name="event")
-@commands.cooldown(2, 15, commands.BucketType.user)
-@commands.guild_only()
-async def event_command(
-    ctx: commands.Context,
-    action: str = "status",
-    event_type: str | None = None,
-) -> None:
-    normalized = action.strip().lower()
-    session = EVENT_SESSIONS.get(ctx.guild.id)
-
-    if normalized in {"status", "state"}:
-        if not session:
-            await ctx.send("No active event in this server.")
-            return
-        channel = ctx.guild.get_channel(int(session.get("channel_id", 0)))
-        ends_at = float(session.get("ends_at", 0.0))
-        remaining = max(0, int(ends_at - time.monotonic()))
-        await ctx.send(
-            f"Active event: `{session.get('type', 'unknown')}` in "
-            f"{channel.mention if isinstance(channel, discord.TextChannel) else 'unknown channel'}.\n"
-            f"Time remaining: `{remaining}s` | Participants: `{len(session.get('scores', {}))}`"
-        )
-        return
-
-    if normalized == "stop":
-        if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-            await ctx.send("Only moderators can stop events.")
-            return
-        if not session:
-            await ctx.send("No active event to stop.")
-            return
-        await finalize_event_session(ctx.guild, reason="manual stop")
-        return
-
-    if normalized != "start":
-        await ctx.send(f"Usage: `{PREFIX}event <start|stop|status> [trivia|hottake|caption]`")
-        return
-
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can start events.")
-        return
-    if session:
-        await ctx.send("An event is already running. Use `&event stop` first.")
-        return
-
-    chosen_type = (event_type or "trivia").strip().lower()
-    if chosen_type not in {"trivia", "hottake", "caption"}:
-        await ctx.send("Event type must be one of: `trivia`, `hottake`, `caption`.")
-        return
-
-    prompt, answers = _event_type_prompt(chosen_type)
-    if is_ai_configured():
-        try:
-            prompt = await request_fun_ai(
-                (
-                    "Rewrite this Discord event prompt to be more engaging but still concise.\n"
-                    "Keep meaning same, <= 2 lines.\n"
-                    f"Event type: {chosen_type}\n"
-                    f"Prompt: {prompt}"
-                ),
-                max_tokens=80,
-                temperature=0.8,
-                policy_key="eventhost",
-                fun_mode=get_guild_fun_mode(ctx.guild.id),
-            )
-        except Exception as error:
-            print(f"[EVENT HOST AI ERROR] {error}")
-    EVENT_SESSIONS[ctx.guild.id] = {
-        "type": chosen_type,
-        "channel_id": ctx.channel.id,
-        "started_at": time.monotonic(),
-        "ends_at": time.monotonic() + (EVENT_DEFAULT_DURATION_MINUTES * 60),
-        "host_id": ctx.author.id,
-        "scores": {},
-        "answers": answers,
-    }
-    await ctx.send(
-        f"ðŸŽ® **Event started:** `{chosen_type}` (duration: `{EVENT_DEFAULT_DURATION_MINUTES}` min)\n"
-        f"{prompt}\n\n"
-        "Drop your replies in this channel to earn points."
-    )
-
-
-def _business_active_loans(user: dict[str, Any]) -> list[dict[str, Any]]:
-    loans = user.get("loans", [])
-    if not isinstance(loans, list):
-        return []
-    return [
-        loan
-        for loan in loans
-        if isinstance(loan, dict) and str(loan.get("status", "active")) not in {"paid", "closed"}
-    ]
-
-
-def _business_portfolio_lines(user: dict[str, Any]) -> list[str]:
-    lines: list[str] = []
-    ranked: list[tuple[str, str, int, float, float]] = []
-    for asset_type, label in (("stock", "STK"), ("commodity", "CMD"), ("crypto", "CRY")):
-        field = _business_holding_field(asset_type)
-        if field is None:
-            continue
-        portfolio = user.get(field, {})
-        if not isinstance(portfolio, dict):
-            continue
-        for symbol, holding in portfolio.items():
-            if not isinstance(holding, dict):
-                continue
-            qty = int(holding.get("qty", 0))
-            avg = float(holding.get("avg_cost", 0.0))
-            if qty <= 0:
-                continue
-            asset = _business_get_asset(asset_type, str(symbol))
-            if asset is None:
-                continue
-            price = float(asset.get("price", 0.0))
-            value = qty * price
-            pnl = (price - avg) * qty
-            ranked.append((label, str(symbol), qty, value, pnl))
-    ranked.sort(key=lambda row: row[3], reverse=True)
-    for label, symbol, qty, value, pnl in ranked[:16]:
-        lines.append(
-            f"`{label}` `{symbol}` x `{qty}` | Value: `{_business_money(value)}` | P/L: `{pnl:+,.0f}`"
-        )
-    return lines
-
-
-@bot.hybrid_command(name="balance")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_balance_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        cash = float(user.get("cash", 0.0))
-        debt = _business_debt_total(user)
-        net = _business_networth(ctx.author.id)
-        tax_liability = float(user.get("tax_liability", 0.0) or 0.0)
-        credit_score = int(user.get("credit_score", 650) or 650)
-        frozen = _business_is_user_frozen(ctx.author.id)
-    tip = await _business_get_personalized_tip(
-        ctx.guild.id,
-        ctx.author.id,
-        context="balance_overview",
-    )
-    await ctx.send(
-        f"ðŸ’¼ **Business Balance - {ctx.author.display_name}**\n"
-        f"Cash: `{_business_money(cash)}`\n"
-        f"Debt: `{_business_money(debt)}`\n"
-        f"Net worth: `{_business_money(net)}`\n"
-        f"Tax liability: `{_business_money(tax_liability)}` | Credit: `{credit_score}`\n"
-        f"Status: `{'frozen' if frozen else 'active'}`\n"
-        f"{tip}"
-    )
-
-
-@bot.hybrid_command(name="dailyclaim")
-@commands.cooldown(2, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_dailyclaim_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    async with BUSINESS_STATE_LOCK:
-        success, amount, streak = _business_take_daily_claim(ctx.author.id, ctx.guild.id)
-    if not success:
-        await ctx.send("You already claimed today. Come back after UTC reset.")
-        return
-    tip = await _business_get_personalized_tip(
-        ctx.guild.id,
-        ctx.author.id,
-        context="daily_claim",
-    )
-    await ctx.send(
-        f"âœ… Daily claim received: `{_business_money(amount)}` cash.\n"
-        f"Current claim streak: `{streak}` day(s).\n"
-        f"{tip}"
-    )
-
-
-@bot.hybrid_command(name="portfolio")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_portfolio_command(
-    ctx: commands.Context, member: discord.Member | None = None
-) -> None:
-    if not await _business_require_access(ctx, check_cooldown=True):
-        return
-    target = member or ctx.author
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(target.id)
-        cash = float(user.get("cash", 0.0))
-        lines = _business_portfolio_lines(user)
-        stock_value = _business_portfolio_value(user)
-        commodity_value = _business_asset_portfolio_value(user, "commodity")
-        crypto_value = _business_asset_portfolio_value(user, "crypto")
-        total_assets = stock_value + commodity_value + crypto_value
-    owner_label = f"{target.mention} ({target.display_name})"
-    if not lines:
-        await ctx.send(
-            f"**Portfolio - {owner_label}**\n"
-            f"Cash: `{_business_money(cash)}`\n"
-            "No stock holdings yet."
-        )
-        return
-    await ctx.send(
-        f"**Portfolio - {owner_label}**\n"
-        f"Cash: `{_business_money(cash)}` | Asset value: `{_business_money(total_assets)}`\n"
-        + "\n".join(lines)
-    )
-
-
-@bot.hybrid_command(name="networth")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_networth_command(
-    ctx: commands.Context, member: discord.Member | None = None
-) -> None:
-    if not await _business_require_access(ctx):
-        return
-    target = member or ctx.author
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(target.id)
-        cash = float(user.get("cash", 0.0))
-        stocks = _business_portfolio_value(user)
-        commodities = _business_asset_portfolio_value(user, "commodity")
-        crypto = _business_asset_portfolio_value(user, "crypto")
-        props = _business_property_value(user)
-        biz_value = _business_business_equity_value(user)
-        debt = _business_debt_total(user)
-        net = _business_networth(target.id)
-    await ctx.send(
-        f"🏦 **Net Worth - {target.display_name}**\n"
-        f"Cash: `{_business_money(cash)}`\n"
-        f"Stocks: `{_business_money(stocks)}`\n"
-        f"Commodities: `{_business_money(commodities)}`\n"
-        f"Crypto: `{_business_money(crypto)}`\n"
-        f"Properties: `{_business_money(props)}`\n"
-        f"Businesses: `{_business_money(biz_value)}`\n"
-        f"Debt: `-{_business_money(debt)}`\n"
-        f"**Total Net Worth:** `{_business_money(net)}`"
-    )
-
-
-@bot.hybrid_command(name="stocks")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_stocks_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        stocks = list(state["market"]["stocks"].values())
-    stocks = [s for s in stocks if isinstance(s, dict)]
-    stocks.sort(key=lambda item: float(item.get("price", 0.0)), reverse=True)
-    lines = [
-        f"`{stock.get('symbol')}` - {stock.get('name')} | `{_business_money(float(stock.get('price', 0.0)))}`"
-        for stock in stocks[: min(20, len(stocks))]
-    ]
-    await ctx.send("ðŸ“ˆ **Market Symbols**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="market")
-@commands.cooldown(3, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_market_command(ctx: commands.Context, stock: str | None = None) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        if stock:
-            symbol = stock.strip().upper()
-            row = state["market"]["stocks"].get(symbol)
-            if not isinstance(row, dict):
-                await ctx.send(f"Unknown stock symbol `{symbol}`.")
-                return
-            history = row.get("history", [])
-            day_change = 0.0
-            if isinstance(history, list) and len(history) >= 2 and float(history[-2]) > 0:
-                day_change = ((float(history[-1]) - float(history[-2])) / float(history[-2])) * 100.0
-            await ctx.send(
-                f"ðŸ“Š **{row.get('name')} ({symbol})**\n"
-                f"Price: `{_business_money(float(row.get('price', 0.0)))}`\n"
-                f"Sector: `{row.get('sector', 'n/a')}`\n"
-                f"Volatility: `{float(row.get('volatility', 0.0)):.3f}`\n"
-                f"Trend: `{float(row.get('trend', 0.0)):+.3f}`\n"
-                f"1-tick change: `{day_change:+.2f}%`"
-            )
-            return
-        market_note = str(state["market"].get("last_news", "No market news yet."))
-    await ctx.send(f"ðŸ“° **Market Summary**\n{market_note}")
-
-
-@bot.hybrid_command(name="commodities")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_commodities_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    if not BUSINESS_ENABLE_COMMODITIES:
-        await ctx.send("Commodities market is disabled.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        assets = list(get_business_state().get("commodities", {}).get("assets", {}).values())
-    assets = [row for row in assets if isinstance(row, dict)]
-    assets.sort(key=lambda row: float(row.get("price", 0.0)), reverse=True)
-    if not assets:
-        await ctx.send("No commodity symbols configured.")
-        return
-    lines: list[str] = []
-    for row in assets[:20]:
-        history = row.get("history", [])
-        change = 0.0
-        if isinstance(history, list) and len(history) >= 2 and float(history[-2] or 0.0) > 0:
-            change = ((float(history[-1]) - float(history[-2])) / float(history[-2])) * 100.0
-        lines.append(
-            f"`{row.get('symbol')}` {row.get('name')} | `{_business_money(float(row.get('price', 0.0)))}` ({change:+.2f}%)"
-        )
-    await ctx.send("🛢️ **Commodities Desk**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="crypto")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_crypto_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    if not BUSINESS_ENABLE_CRYPTO:
-        await ctx.send("Crypto market is disabled.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        assets = list(get_business_state().get("crypto", {}).get("assets", {}).values())
-    assets = [row for row in assets if isinstance(row, dict)]
-    assets.sort(key=lambda row: float(row.get("price", 0.0)), reverse=True)
-    if not assets:
-        await ctx.send("No crypto symbols configured.")
-        return
-    lines: list[str] = []
-    for row in assets[:20]:
-        history = row.get("history", [])
-        change = 0.0
-        if isinstance(history, list) and len(history) >= 2 and float(history[-2] or 0.0) > 0:
-            change = ((float(history[-1]) - float(history[-2])) / float(history[-2])) * 100.0
-        lines.append(
-            f"`{row.get('symbol')}` {row.get('name')} | `{_business_money(float(row.get('price', 0.0)))}` ({change:+.2f}%)"
-        )
-    await ctx.send("🪙 **Crypto Desk**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="buycommodity")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_buy_commodity_command(ctx: commands.Context, name: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if not BUSINESS_ENABLE_COMMODITIES:
-        await ctx.send("Commodities market is disabled.")
-        return
-    symbol = name.strip().upper()
-    if qty < 1 or qty > 50000:
-        await ctx.send("Quantity must be between `1` and `50000`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        ok, text, total = _business_execute_asset_buy(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="commodity",
-            symbol=symbol,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-    await ctx.send(f"✅ {text}\nTotal cost: `{_business_money(total)}`")
-
-
-@bot.hybrid_command(name="sellcommodity")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_sell_commodity_command(ctx: commands.Context, name: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if not BUSINESS_ENABLE_COMMODITIES:
-        await ctx.send("Commodities market is disabled.")
-        return
-    symbol = name.strip().upper()
-    if qty < 1 or qty > 50000:
-        await ctx.send("Quantity must be between `1` and `50000`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        ok, text, net = _business_execute_asset_sell(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="commodity",
-            symbol=symbol,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-    await ctx.send(f"✅ {text}\nNet after fees/penalties: `{_business_money(net)}`")
-
-
-@bot.hybrid_command(name="buycrypto")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_buy_crypto_command(ctx: commands.Context, symbol: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if not BUSINESS_ENABLE_CRYPTO:
-        await ctx.send("Crypto market is disabled.")
-        return
-    code = symbol.strip().upper()
-    if qty < 1 or qty > 200000:
-        await ctx.send("Quantity must be between `1` and `200000`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        ok, text, total = _business_execute_asset_buy(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="crypto",
-            symbol=code,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-    await ctx.send(f"✅ {text}\nTotal cost: `{_business_money(total)}`")
-
-
-@bot.hybrid_command(name="sellcrypto")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_sell_crypto_command(ctx: commands.Context, symbol: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if not BUSINESS_ENABLE_CRYPTO:
-        await ctx.send("Crypto market is disabled.")
-        return
-    code = symbol.strip().upper()
-    if qty < 1 or qty > 200000:
-        await ctx.send("Quantity must be between `1` and `200000`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        ok, text, net = _business_execute_asset_sell(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="crypto",
-            symbol=code,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-    await ctx.send(f"✅ {text}\nNet after fees/penalties: `{_business_money(net)}`")
-
-
-@bot.hybrid_command(name="startbiz")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_start_biz_command(ctx: commands.Context, biz_type: str, *, name: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if not BUSINESS_ENABLE_PRIVATE_BUSINESSES:
-        await ctx.send("Private businesses are disabled.")
-        return
-    normalized = biz_type.strip().lower()
-    clean_name = " ".join(name.split()).strip()[:60]
-    if not clean_name:
-        await ctx.send("Business name cannot be empty.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        profiles = state.get("businesses", {}).get("profiles", {})
-        profile = profiles.get(normalized) if isinstance(profiles, dict) else None
-        if not isinstance(profile, dict):
-            available = ", ".join(sorted(profiles.keys())[:8]) if isinstance(profiles, dict) else "restaurant, tech, retail"
-            await ctx.send(f"Unknown business type. Available: `{available}`")
-            return
-        user = _business_get_user(ctx.author.id)
-        current = [biz_id for biz_id in user.get("business_ids", []) if str(biz_id)]
-        if len(current) >= 6:
-            await ctx.send("You already run the max number of businesses (`6`).")
-            return
-        setup_cost = float(profile.get("expand_cost", 7000.0) or 7000.0) * 0.65
-        if float(user.get("cash", 0.0)) < setup_cost:
-            await ctx.send(f"Insufficient cash. Need `{_business_money(setup_cost)}`.")
-            return
-        user["cash"] = float(user.get("cash", 0.0)) - setup_cost
-        biz_id = _business_next_id("biz")
-        entry = {
-            "id": biz_id,
-            "owner_id": ctx.author.id,
-            "name": clean_name,
-            "type": normalized,
-            "level": 1,
-            "employees": 0,
-            "status": "active",
-            "debt": 0.0,
-            "cash_reserve": 0.0,
-            "base_value": setup_cost * 1.15,
-            "stress_cycles": 0,
-            "created_ts": _business_now_ts(),
-        }
-        state["businesses"]["registry"][biz_id] = entry
-        user["business_ids"] = current + [biz_id]
-        user["salary_tier"] = max(int(user.get("salary_tier", 1) or 1), 1 + (len(user["business_ids"]) // 2))
-        _business_add_ledger_entry(
-            action="business_start",
-            user_id=ctx.author.id,
-            amount=-setup_cost,
-            details={"biz_id": biz_id, "type": normalized},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"🏢 Business started: **{clean_name}** (`{biz_id}`)\n"
-        f"Type: `{normalized}` | Setup cost: `{_business_money(setup_cost)}`"
-    )
-
-
-@bot.hybrid_command(name="mybiz")
-@commands.cooldown(3, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_mybiz_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        user = _business_get_user(ctx.author.id)
-        registry = state.get("businesses", {}).get("registry", {})
-        if not isinstance(registry, dict):
-            registry = {}
-        lines: list[str] = []
-        for biz_id in user.get("business_ids", [])[:10]:
-            biz = registry.get(str(biz_id))
-            if not isinstance(biz, dict):
-                continue
-            lines.append(
-                f"`{biz.get('id')}` **{biz.get('name')}** | `{biz.get('type')}` | "
-                f"Lvl `{biz.get('level', 1)}` | Staff `{biz.get('employees', 0)}` | "
-                f"Debt `{_business_money(float(biz.get('debt', 0.0) or 0.0))}` | `{biz.get('status', 'active')}`"
-            )
-    if not lines:
-        await ctx.send("You do not own any private businesses yet. Use `&startbiz <type> <name>`.")
-        return
-    await ctx.send("🏬 **Your Businesses**\n" + "\n".join(lines))
-
-
-def _business_get_owned_biz_or_error(state: dict[str, Any], user_id: int, biz_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    registry = state.get("businesses", {}).get("registry", {})
-    if not isinstance(registry, dict):
-        return None, "Business registry is unavailable."
-    biz = registry.get(biz_id)
-    if not isinstance(biz, dict):
-        return None, "Business ID not found."
-    if int(biz.get("owner_id", 0) or 0) != user_id:
-        return None, "You do not own this business."
-    if str(biz.get("status", "active")) != "active":
-        return None, "This business is not active."
-    return biz, None
-
-
-@bot.hybrid_command(name="bizhire")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_bizhire_command(ctx: commands.Context, biz_id: str, count: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if count < 1 or count > 30:
-        await ctx.send("Hire count must be between `1` and `30`.")
-        return
-    target_id = biz_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        biz, error = _business_get_owned_biz_or_error(state, ctx.author.id, target_id)
-        if error:
-            await ctx.send(error)
-            return
-        user = _business_get_user(ctx.author.id)
-        cost = float(count) * 420.0
-        if float(user.get("cash", 0.0)) < cost:
-            await ctx.send(f"Insufficient cash. Need `{_business_money(cost)}`.")
-            return
-        user["cash"] = float(user.get("cash", 0.0)) - cost
-        biz["employees"] = max(0, int(biz.get("employees", 0) or 0) + count)
-        _business_add_ledger_entry(
-            action="business_hire",
-            user_id=ctx.author.id,
-            amount=-cost,
-            details={"biz_id": target_id, "count": count},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"👥 Hired `{count}` staff for `{target_id}`. Cost: `{_business_money(cost)}`.")
-
-
-@bot.hybrid_command(name="bizfire")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_bizfire_command(ctx: commands.Context, biz_id: str, count: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if count < 1 or count > 30:
-        await ctx.send("Fire count must be between `1` and `30`.")
-        return
-    target_id = biz_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        biz, error = _business_get_owned_biz_or_error(state, ctx.author.id, target_id)
-        if error:
-            await ctx.send(error)
-            return
-        employees = int(biz.get("employees", 0) or 0)
-        if employees < count:
-            await ctx.send("You do not have that many employees to fire.")
-            return
-        biz["employees"] = employees - count
-        _business_add_ledger_entry(
-            action="business_fire",
-            user_id=ctx.author.id,
-            amount=0.0,
-            details={"biz_id": target_id, "count": count},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"🧹 Fired `{count}` staff from `{target_id}`.")
-
-
-@bot.hybrid_command(name="bizexpand")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_bizexpand_command(ctx: commands.Context, biz_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    target_id = biz_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        profiles = state.get("businesses", {}).get("profiles", {})
-        biz, error = _business_get_owned_biz_or_error(state, ctx.author.id, target_id)
-        if error:
-            await ctx.send(error)
-            return
-        level = max(1, int(biz.get("level", 1) or 1))
-        if level >= 12:
-            await ctx.send("Business is already at max level (`12`).")
-            return
-        biz_type = str(biz.get("type", "retail"))
-        profile = profiles.get(biz_type) if isinstance(profiles, dict) else None
-        if not isinstance(profile, dict):
-            profile = {"expand_cost": 7000.0}
-        cost = float(profile.get("expand_cost", 7000.0) or 7000.0) * (1 + ((level - 1) * 0.62))
-        user = _business_get_user(ctx.author.id)
-        if float(user.get("cash", 0.0)) < cost:
-            await ctx.send(f"Insufficient cash. Need `{_business_money(cost)}`.")
-            return
-        user["cash"] = float(user.get("cash", 0.0)) - cost
-        biz["level"] = level + 1
-        biz["base_value"] = float(biz.get("base_value", 0.0) or 0.0) + (cost * 0.75)
-        user["salary_tier"] = max(int(user.get("salary_tier", 1) or 1), 1 + ((level + 1) // 3))
-        _business_add_ledger_entry(
-            action="business_expand",
-            user_id=ctx.author.id,
-            amount=-cost,
-            details={"biz_id": target_id, "new_level": int(biz["level"])},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"📈 Expanded `{target_id}` to level `{level + 1}`. Cost: `{_business_money(cost)}`.")
-
-
-@bot.hybrid_command(name="salary")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_salary_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        cooldowns = user.setdefault("cooldowns", {})
-        if not isinstance(cooldowns, dict):
-            cooldowns = {}
-            user["cooldowns"] = cooldowns
-        now_ts = _business_now_ts()
-        last_claim = float(cooldowns.get("salary_claim_ts", 0.0) or 0.0)
-        wait_seconds = 20 * 3600
-        remaining = (last_claim + wait_seconds) - now_ts
-        if remaining > 0:
-            await ctx.send(f"Salary already claimed. Try again in `{int(remaining // 3600)}h`.")
-            return
-        tier = max(1, int(user.get("salary_tier", 1) or 1))
-        business_count = len(list(user.get("business_ids", [])))
-        credit_score = int(user.get("credit_score", 650) or 650)
-        base = 700.0 + (tier * 380.0) + (business_count * 180.0) + max(0, credit_score - 600)
-        payout = max(400.0, base * random.uniform(0.9, 1.15))
-        user["cash"] = float(user.get("cash", 0.0)) + payout
-        user["weekly_income"] = float(user.get("weekly_income", 0.0)) + payout
-        user["income_total"] = float(user.get("income_total", 0.0)) + payout
-        cooldowns["salary_claim_ts"] = now_ts
-        _business_add_ledger_entry(
-            action="salary_claim",
-            user_id=ctx.author.id,
-            amount=payout,
-            details={"tier": tier, "business_count": business_count},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"💸 Salary credited: `{_business_money(payout)}`.")
-
-
-@bot.hybrid_command(name="taxes")
-@commands.cooldown(2, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_taxes_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        tax_state = get_business_state().get("tax", {})
-        liability = float(user.get("tax_liability", 0.0) or 0.0)
-        paid_total = float(user.get("taxes_paid_total", 0.0) or 0.0)
-        weekly_income = float(user.get("weekly_income", 0.0) or 0.0)
-        short_gain = float(user.get("weekly_realized_gains_short", 0.0) or 0.0)
-        long_gain = float(user.get("weekly_realized_gains_long", 0.0) or 0.0)
-        short_rate = float(tax_state.get("capital_gains_short_rate", BUSINESS_CAPITAL_GAINS_SHORT_RATE) or BUSINESS_CAPITAL_GAINS_SHORT_RATE)
-        long_rate = float(tax_state.get("capital_gains_long_rate", BUSINESS_CAPITAL_GAINS_LONG_RATE) or BUSINESS_CAPITAL_GAINS_LONG_RATE)
-    projected_income_tax = _business_progressive_income_tax(weekly_income)
-    projected_gains_tax = max(0.0, short_gain) * short_rate + max(0.0, long_gain) * long_rate
-    await ctx.send(
-        "🧾 **Tax Desk**\n"
-        f"Outstanding liability: `{_business_money(liability)}`\n"
-        f"Taxes paid (lifetime): `{_business_money(paid_total)}`\n"
-        f"Projected this cycle: income `{_business_money(projected_income_tax)}`, gains `{_business_money(projected_gains_tax)}`"
-    )
-
-
-@bot.hybrid_command(name="filetax")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_filetax_command(ctx: commands.Context, amount: float | None = None) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        liability = float(user.get("tax_liability", 0.0) or 0.0)
-        if liability <= 0:
-            await ctx.send("You have no outstanding tax liability.")
-            return
-        cash = float(user.get("cash", 0.0) or 0.0)
-        target = liability if amount is None else float(amount)
-        if target <= 0:
-            await ctx.send("Amount must be positive.")
-            return
-        paid = min(target, liability, cash)
-        if paid <= 0:
-            await ctx.send("Not enough cash to file taxes.")
-            return
-        user["cash"] = cash - paid
-        user["tax_liability"] = max(0.0, liability - paid)
-        user["taxes_paid_total"] = float(user.get("taxes_paid_total", 0.0)) + paid
-        if user["tax_liability"] <= 1.0:
-            _business_apply_credit_score_delta(user, 3)
-        _business_add_ledger_entry(
-            action="tax_filing",
-            user_id=ctx.author.id,
-            amount=-paid,
-            details={"remaining_liability": float(user.get("tax_liability", 0.0))},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"✅ Tax payment recorded: `{_business_money(paid)}`\n"
-        f"Remaining liability: `{_business_money(float(user.get('tax_liability', 0.0)))}`"
-    )
-
-
-@bot.hybrid_command(name="credit")
-@commands.cooldown(2, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_credit_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        debt = _business_debt_total(user)
-        net = _business_networth(ctx.author.id)
-        score = int(user.get("credit_score", 650) or 650)
-        cap_multiplier = _business_clamp_float(0.60 + ((score - 500) / 500), 0.55, 1.35)
-        approx_cap = max(15000.0, net * cap_multiplier)
-    await ctx.send(
-        "📊 **Credit Report**\n"
-        f"Score: `{score}` (range 500-850)\n"
-        f"Debt: `{_business_money(debt)}` | Net worth: `{_business_money(net)}`\n"
-        f"Approx loan cap: `{_business_money(approx_cap)}`"
-    )
-
-
-@bot.hybrid_command(name="markethalt")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_markethalt_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        market_halt = state.get("market_halts", {}).get("market", {})
-        assets = state.get("market_halts", {}).get("assets", {})
-        remaining = int(market_halt.get("remaining_ticks", 0) or 0) if isinstance(market_halt, dict) else 0
-        reason = str(market_halt.get("reason", "n/a")) if isinstance(market_halt, dict) else "n/a"
-        halted_assets = []
-        if isinstance(assets, dict):
-            for key, row in assets.items():
-                if not isinstance(row, dict):
-                    continue
-                ticks = int(row.get("remaining_ticks", 0) or 0)
-                if ticks > 0:
-                    halted_assets.append(f"`{key}` `{ticks}` tick(s)")
-    lines = [
-        "⛔ **Market Halt Status**",
-        f"Global halt ticks remaining: `{remaining}`",
-        f"Reason: `{reason}`",
-        "Asset halts: " + (", ".join(halted_assets[:8]) if halted_assets else "`none`"),
-    ]
-    await ctx.send("\n".join(lines))
-
-
-@bot.hybrid_command(name="economystatus")
-@commands.cooldown(2, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_economystatus_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        meta = state.get("meta", {})
-        users = state.get("users", {})
-        market_note = str(state.get("market", {}).get("last_news", "No market update yet."))
-        event = state.get("market", {}).get("active_event")
-        event_name = str(event.get("name")) if isinstance(event, dict) else "none"
-        event_left = int(event.get("remaining_ticks", 0) or 0) if isinstance(event, dict) else 0
-        global_halt = _business_market_halt_remaining()
-    await ctx.send(
-        "🌐 **Economy Status (v1.5)**\n"
-        f"Schema: `{state.get('schema_version', 1)}` | Users: `{len(users)}`\n"
-        f"Tick pace: market `{BUSINESS_MARKET_TICK_MINUTES}m`, world `{BUSINESS_WORLD_EVENT_INTERVAL_MINUTES}m`, weekly `{BUSINESS_WEEKLY_CYCLE_DAYS}d`\n"
-        f"Current event: `{event_name}` (`{event_left}` tick(s) left)\n"
-        f"Global halt ticks: `{global_halt}`\n"
-        f"Last market key: `{meta.get('last_market_tick_key', '-')}` | Last world key: `{meta.get('last_world_event_tick_key', '-')}`\n"
-        f"Market note: {market_note}"
-    )
-
-
-@bot.hybrid_command(name="bizhelp")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_help_command(ctx: commands.Context, *, query: str | None = None) -> None:
-    if not await _business_require_access(
-        ctx,
-        check_cooldown=False,
-        mutate=False,
-        allow_when_disabled=True,
-    ):
-        return
-    prompt = (query or "").strip() or "how do i start the game"
-    await send_business_help_query_response(ctx, prompt)
-
-
 @bot.hybrid_command(name="guide")
 @commands.cooldown(2, 5, commands.BucketType.user)
 async def guide_command(ctx: commands.Context, *, query: str | None = None) -> None:
     prompt = (query or "").strip() or "what can you do"
-    if parse_business_help_query(prompt) is not None:
-        await send_business_help_query_response(ctx, prompt)
-        return
     await send_general_guide_query_response(ctx, prompt)
-
-
-@bot.hybrid_command(name="buy")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_buy_stock_command(ctx: commands.Context, stock: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    symbol = stock.strip().upper()
-    if qty < 1 or qty > 50000:
-        await ctx.send("Quantity must be between `1` and `50000`.")
-        return
-    if _business_market_paused(ctx.guild.id):
-        await ctx.send("Market is currently paused by admins.")
-        return
-
-    async with BUSINESS_STATE_LOCK:
-        ok, text, total = _business_execute_asset_buy(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="stock",
-            symbol=symbol,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-
-    await ctx.send(f"✅ {text}\nTotal cost (incl fee): `{_business_money(total)}`")
-@bot.hybrid_command(name="sell")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_sell_stock_command(ctx: commands.Context, stock: str, qty: int) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    symbol = stock.strip().upper()
-    if qty < 1 or qty > 50000:
-        await ctx.send("Quantity must be between `1` and `50000`.")
-        return
-    if _business_market_paused(ctx.guild.id):
-        await ctx.send("Market is currently paused by admins.")
-        return
-
-    async with BUSINESS_STATE_LOCK:
-        ok, text, net = _business_execute_asset_sell(
-            user_id=ctx.author.id,
-            guild_id=ctx.guild.id,
-            asset_type="stock",
-            symbol=symbol,
-            qty=qty,
-            source="command",
-        )
-    if not ok:
-        await ctx.send(text)
-        return
-
-    await ctx.send(f"✅ {text}\nNet after fees/penalties: `{_business_money(net)}`")
-@bot.hybrid_command(name="plots")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_plots_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        plots = list(state["real_estate"]["plots"].values())
-    open_plots = [p for p in plots if isinstance(p, dict) and not p.get("owner_id")]
-    open_plots.sort(key=lambda p: float(p.get("base_price", 0.0)))
-    lines = []
-    for plot in open_plots[:15]:
-        lines.append(
-            f"`{plot.get('id')}` | `{plot.get('zone')}` | Price `{_business_money(float(plot.get('base_price', 0.0)))}`"
-        )
-    if not lines:
-        await ctx.send("No open plots right now. Check property listings or auctions.")
-        return
-    await ctx.send("ðŸ˜ï¸ **Available Plots**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="buyplot")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_buy_plot_command(ctx: commands.Context, plot_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    pid = plot_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        plot = state["real_estate"]["plots"].get(pid)
-        if not isinstance(plot, dict):
-            await ctx.send("Unknown plot id.")
-            return
-        if plot.get("owner_id"):
-            await ctx.send("This plot already has an owner.")
-            return
-        user = _business_get_user(ctx.author.id)
-        price = float(plot.get("base_price", 0.0))
-        rates = _business_rates_for_guild(ctx.guild.id)
-        fee = price * max(0.0, float(rates["transaction_fee_rate"]))
-        total = price + fee
-        cash = float(user.get("cash", 0.0))
-        if cash < total:
-            await ctx.send(f"Insufficient cash. Need `{_business_money(total)}`.")
-            return
-        user["cash"] = cash - total
-        plot["owner_id"] = str(ctx.author.id)
-        plot["tier"] = 0
-        plot["listed_price"] = None
-        plot["auction_lock"] = None
-        props = user.setdefault("properties", [])
-        if pid not in props:
-            props.append(pid)
-        tx_id = _business_add_ledger_entry(
-            action="plot_buy",
-            user_id=ctx.author.id,
-            amount=-total,
-            details={"plot_id": pid, "price": price, "fee": fee},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"âœ… You bought plot `{pid}` for `{_business_money(price)}` (+fee `{_business_money(fee)}`). "
-        f"Tx: `{tx_id}`"
-    )
-
-
-@bot.hybrid_command(name="upgrade")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_upgrade_property_command(ctx: commands.Context, property_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    pid = property_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        plot = state["real_estate"]["plots"].get(pid)
-        if not isinstance(plot, dict):
-            await ctx.send("Unknown property id.")
-            return
-        if str(plot.get("owner_id")) != str(ctx.author.id):
-            await ctx.send("You do not own this property.")
-            return
-        if plot.get("auction_lock"):
-            await ctx.send("This property is locked in an active auction.")
-            return
-        tier = int(plot.get("tier", 0))
-        if tier >= 5:
-            await ctx.send("Property is already max tier (`5`).")
-            return
-        user = _business_get_user(ctx.author.id)
-        base_price = float(plot.get("base_price", 0.0))
-        cost = base_price * (0.46 + (tier * 0.24))
-        rates = _business_rates_for_guild(ctx.guild.id)
-        fee = cost * max(0.0, float(rates["transaction_fee_rate"]))
-        total = cost + fee
-        if float(user.get("cash", 0.0)) < total:
-            await ctx.send(f"Insufficient cash. Need `{_business_money(total)}`.")
-            return
-        user["cash"] = float(user.get("cash", 0.0)) - total
-        plot["tier"] = tier + 1
-        tx_id = _business_add_ledger_entry(
-            action="property_upgrade",
-            user_id=ctx.author.id,
-            amount=-total,
-            details={"property_id": pid, "new_tier": tier + 1},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"ðŸ—ï¸ Upgraded `{pid}` to tier `{tier + 1}`.\n"
-        f"Upgrade spend: `{_business_money(total)}` | Tx: `{tx_id}`"
-    )
-
-
-@bot.hybrid_command(name="properties")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_properties_command(
-    ctx: commands.Context, member: discord.Member | None = None
-) -> None:
-    if not await _business_require_access(ctx):
-        return
-    target = member or ctx.author
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        user = _business_get_user(target.id)
-        plots = state["real_estate"]["plots"]
-        lines: list[str] = []
-        for plot_id in list(user.get("properties", []))[:20]:
-            plot = plots.get(str(plot_id))
-            if not isinstance(plot, dict):
-                continue
-            value = _business_plot_value(plot)
-            listed_price = plot.get("listed_price")
-            listed_text = f" | Listed `{_business_money(float(listed_price))}`" if listed_price else ""
-            lines.append(
-                f"`{plot_id}` `{plot.get('zone')}` Tier `{int(plot.get('tier', 0))}` "
-                f"| Value `{_business_money(value)}`{listed_text}"
-            )
-    if not lines:
-        await ctx.send(f"{target.display_name} does not own properties yet.")
-        return
-    await ctx.send(f"ðŸ  **Properties - {target.display_name}**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="sellproperty")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_sell_property_command(ctx: commands.Context, property_id: str, price: float) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    pid = property_id.strip().upper()
-    if price <= 0:
-        await ctx.send("Price must be positive.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        plot = state["real_estate"]["plots"].get(pid)
-        if not isinstance(plot, dict):
-            await ctx.send("Unknown property id.")
-            return
-        if str(plot.get("owner_id")) != str(ctx.author.id):
-            await ctx.send("You do not own this property.")
-            return
-        if plot.get("auction_lock"):
-            await ctx.send("This property is locked by an active auction.")
-            return
-        plot["listed_price"] = float(price)
-        state["real_estate"]["listed_properties"][pid] = {
-            "owner_id": str(ctx.author.id),
-            "price": float(price),
-            "listed_ts": _business_now_ts(),
-        }
-        _mark_business_dirty()
-    await ctx.send(f"ðŸ·ï¸ Property `{pid}` listed for `{_business_money(price)}`.")
-
-
-@bot.hybrid_command(name="buyproperty")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_buy_property_command(ctx: commands.Context, property_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    pid = property_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        listing = state["real_estate"]["listed_properties"].get(pid)
-        plot = state["real_estate"]["plots"].get(pid)
-        if not isinstance(listing, dict) or not isinstance(plot, dict):
-            await ctx.send("This property is not listed.")
-            return
-        seller_id = int(listing.get("owner_id", 0))
-        if seller_id == ctx.author.id:
-            await ctx.send("You cannot buy your own listing.")
-            return
-        seller = _business_get_user(seller_id)
-        buyer = _business_get_user(ctx.author.id)
-        price = float(listing.get("price", 0.0))
-        rates = _business_rates_for_guild(ctx.guild.id)
-        fee = price * max(0.0, float(rates["transaction_fee_rate"]))
-        transfer_tax = price * max(0.0, float(rates["property_tax_rate"]))
-        total = price + fee + transfer_tax
-        if float(buyer.get("cash", 0.0)) < total:
-            await ctx.send(
-                f"Insufficient cash. Need `{_business_money(total)}` including fee/tax."
-            )
-            return
-        buyer["cash"] = float(buyer.get("cash", 0.0)) - total
-        seller["cash"] = float(seller.get("cash", 0.0)) + max(0.0, price - fee)
-        plot["owner_id"] = str(ctx.author.id)
-        plot["listed_price"] = None
-        seller["properties"] = [x for x in seller.get("properties", []) if x != pid]
-        buyer_props = buyer.setdefault("properties", [])
-        if pid not in buyer_props:
-            buyer_props.append(pid)
-        state["real_estate"]["listed_properties"].pop(pid, None)
-        tx_id = _business_add_ledger_entry(
-            action="property_transfer",
-            user_id=ctx.author.id,
-            amount=-total,
-            details={"property_id": pid, "seller_id": seller_id, "price": price},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"âœ… You bought property `{pid}` for `{_business_money(price)}`.\n"
-        f"Total spend: `{_business_money(total)}` | Tx: `{tx_id}`"
-    )
-
-
-@bot.hybrid_command(name="loan")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_loan_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(ctx.author.id)
-        active = _business_active_loans(user)
-        debt = _business_debt_total(user)
-        net = _business_networth(ctx.author.id)
-    if not active:
-        await ctx.send(
-            f"ðŸ’³ No active loans.\n"
-            f"Debt: `{_business_money(debt)}` | Net worth: `{_business_money(net)}`"
-        )
-        return
-    lines = []
-    for loan in active[:8]:
-        due_hours = max(0, int((float(loan.get('due_ts', 0.0)) - _business_now_ts()) / 3600))
-        lines.append(
-            f"`{loan.get('id')}` balance `{_business_money(float(loan.get('balance', 0.0)))}` "
-            f"| status `{loan.get('status', 'current')}` | due in `{due_hours}h`"
-        )
-    await ctx.send(
-        f"ðŸ’³ **Active Loans**\nDebt total: `{_business_money(debt)}`\n" + "\n".join(lines)
-    )
-
-
-@bot.hybrid_command(name="takeloan")
-@commands.cooldown(2, 6, commands.BucketType.user)
-@commands.guild_only()
-async def business_take_loan_command(ctx: commands.Context, amount: float) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if amount <= 0:
-        await ctx.send("Amount must be positive.")
-        return
-    loan_rate = None
-    async with BUSINESS_STATE_LOCK:
-        ok, data = _business_issue_loan(ctx.author.id, float(amount))
-        if ok:
-            user = _business_get_user(ctx.author.id)
-            for loan in user.get("loans", []):
-                if isinstance(loan, dict) and str(loan.get("id")) == str(data):
-                    loan_rate = float(loan.get("rate", BUSINESS_HOURLY_INTEREST_RATE) or BUSINESS_HOURLY_INTEREST_RATE)
-                    break
-    if not ok:
-        await ctx.send(data)
-        return
-    await ctx.send(
-        f"ðŸ¦ Loan approved. Loan ID: `{data}` | Amount: `{_business_money(float(amount))}`\n"
-        f"Interest accrues hourly at `{(loan_rate if loan_rate is not None else BUSINESS_HOURLY_INTEREST_RATE) * 100:.3f}%`."
-    )
-
-
-@bot.hybrid_command(name="repay")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_repay_loan_command(ctx: commands.Context, amount: float) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if amount <= 0:
-        await ctx.send("Amount must be positive.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        paid, closed = _business_repay_loans_from_cash(
-            ctx.author.id,
-            float(amount),
-            source="manual",
-        )
-    if paid <= 0:
-        await ctx.send("No repayment executed. Check your debt and cash balance.")
-        return
-    await ctx.send(
-        f"âœ… Repaid `{_business_money(paid)}`. Closed loans: `{closed}`."
-    )
-
-
-@bot.hybrid_command(name="debts")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_debts_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    if not await _business_require_access(ctx):
-        return
-    target = member or ctx.author
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(target.id)
-        active = _business_active_loans(user)
-        debt = _business_debt_total(user)
-    if not active:
-        await ctx.send(f"{target.display_name} has no active debt.")
-        return
-    lines = []
-    for loan in active[:10]:
-        lines.append(
-            f"`{loan.get('id')}` `{loan.get('status', 'current')}` | "
-            f"balance `{_business_money(float(loan.get('balance', 0.0)))}` | "
-            f"overdue `{int(loan.get('overdue_hours', 0))}h`"
-        )
-    await ctx.send(
-        f"ðŸ“‰ **Debt Status - {target.display_name}**\n"
-        f"Total debt: `{_business_money(debt)}`\n" + "\n".join(lines)
-    )
-
-
-@bot.hybrid_command(name="trade")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_trade_command(
-    ctx: commands.Context,
-    member: discord.Member,
-    offer_type: str,
-    asset: str,
-    amount: int,
-    request_cash: float = 0.0,
-) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if member.bot or member.id == ctx.author.id:
-        await ctx.send("Choose a valid user for trading.")
-        return
-    if amount <= 0:
-        await ctx.send("Amount must be positive.")
-        return
-    normalized = offer_type.strip().lower()
-    if normalized not in {"cash", "stock", "property"}:
-        await ctx.send("offer_type must be `cash`, `stock`, or `property`.")
-        return
-
-    async with BUSINESS_STATE_LOCK:
-        if _business_user_open_trade_count(ctx.author.id) >= BUSINESS_MAX_OPEN_TRADES:
-            await ctx.send(f"You already have `{BUSINESS_MAX_OPEN_TRADES}` open trades.")
-            return
-        if _business_user_open_trade_count(member.id) >= BUSINESS_MAX_OPEN_TRADES:
-            await ctx.send(f"{member.mention} already has too many open trades.")
-            return
-        sender = _business_get_user(ctx.author.id)
-        recipient = _business_get_user(member.id)
-        if normalized == "cash":
-            if float(sender.get("cash", 0.0)) < float(amount):
-                await ctx.send("Insufficient cash for this trade offer.")
-                return
-        elif normalized == "stock":
-            symbol = asset.strip().upper()
-            holding = sender.get("portfolio", {}).get(symbol)
-            if not isinstance(holding, dict) or int(holding.get("qty", 0)) < amount:
-                await ctx.send(f"You do not have `{amount}` shares of `{symbol}`.")
-                return
-        elif normalized == "property":
-            property_id = asset.strip().upper()
-            state = get_business_state()
-            plot = state["real_estate"]["plots"].get(property_id)
-            if not isinstance(plot, dict) or str(plot.get("owner_id")) != str(ctx.author.id):
-                await ctx.send("You do not own that property.")
-                return
-            if plot.get("auction_lock"):
-                await ctx.send("Property is locked by an active auction.")
-                return
-
-        trade_id = _business_next_id("trade")
-        offer = {
-            "id": trade_id,
-            "from_user_id": ctx.author.id,
-            "to_user_id": member.id,
-            "offer_type": normalized,
-            "asset": asset.strip().upper(),
-            "amount": int(amount),
-            "request_cash": max(0.0, float(request_cash)),
-            "created_ts": _business_now_ts(),
-            "expires_ts": _business_now_ts() + (20 * 60),
-            "guild_id": ctx.guild.id,
-            "channel_id": ctx.channel.id,
-        }
-        get_business_state()["trades"]["open"][trade_id] = offer
-        _mark_business_dirty()
-
-    await ctx.send(
-        f"ðŸ¤ Trade offer `{trade_id}` created for {member.mention}.\n"
-        f"Offer: `{normalized} {asset.upper()} x {amount}` | Request cash: `{_business_money(float(request_cash))}`\n"
-        f"Use `{PREFIX}trade_accept {trade_id}` or `{PREFIX}trade_decline {trade_id}`."
-    )
-
-
-@bot.hybrid_command(name="trade_accept")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_trade_accept_command(ctx: commands.Context, trade_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    tid = trade_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        offer = state["trades"]["open"].get(tid)
-        if not isinstance(offer, dict):
-            await ctx.send("Trade not found or expired.")
-            return
-        if int(offer.get("to_user_id", 0)) != ctx.author.id:
-            await ctx.send("This trade is not addressed to you.")
-            return
-        if _business_now_ts() >= float(offer.get("expires_ts", 0.0)):
-            state["trades"]["open"].pop(tid, None)
-            _mark_business_dirty()
-            await ctx.send("Trade offer expired.")
-            return
-
-        sender_id = int(offer.get("from_user_id", 0))
-        sender = _business_get_user(sender_id)
-        receiver = _business_get_user(ctx.author.id)
-        kind = str(offer.get("offer_type", ""))
-        asset = str(offer.get("asset", ""))
-        amount = int(offer.get("amount", 0))
-        request_cash = float(offer.get("request_cash", 0.0))
-        rates = _business_rates_for_guild(ctx.guild.id)
-        fee_rate = max(0.0, float(rates["transaction_fee_rate"]))
-
-        if float(receiver.get("cash", 0.0)) < request_cash:
-            await ctx.send("You do not have enough cash to accept this trade.")
-            return
-
-        if kind == "cash":
-            if float(sender.get("cash", 0.0)) < amount:
-                await ctx.send("Trade failed: sender no longer has enough cash.")
-                return
-            sender["cash"] = float(sender.get("cash", 0.0)) - amount
-            receiver["cash"] = float(receiver.get("cash", 0.0)) + amount
-        elif kind == "stock":
-            holding = sender.get("portfolio", {}).get(asset)
-            if not isinstance(holding, dict) or int(holding.get("qty", 0)) < amount:
-                await ctx.send("Trade failed: sender no longer has those shares.")
-                return
-            if not _business_remove_stock_from_user(sender, asset, amount):
-                await ctx.send("Trade failed while transferring stock.")
-                return
-            _business_add_stock_to_user(receiver, asset, amount, 0.0)
-        elif kind == "property":
-            plot = state["real_estate"]["plots"].get(asset)
-            if not isinstance(plot, dict) or str(plot.get("owner_id")) != str(sender_id):
-                await ctx.send("Trade failed: property is no longer owned by sender.")
-                return
-            if plot.get("auction_lock"):
-                await ctx.send("Trade failed: property is locked in auction.")
-                return
-            plot["owner_id"] = str(ctx.author.id)
-            plot["listed_price"] = None
-            sender["properties"] = [pid for pid in sender.get("properties", []) if pid != asset]
-            receiver_props = receiver.setdefault("properties", [])
-            if asset not in receiver_props:
-                receiver_props.append(asset)
-        else:
-            await ctx.send("Unsupported trade type.")
-            return
-
-        if request_cash > 0:
-            fee = request_cash * fee_rate
-            receiver["cash"] = float(receiver.get("cash", 0.0)) - request_cash
-            sender["cash"] = float(sender.get("cash", 0.0)) + max(0.0, request_cash - fee)
-
-        state["trades"]["open"].pop(tid, None)
-        _business_add_ledger_entry(
-            action="trade_accept",
-            user_id=ctx.author.id,
-            amount=-request_cash,
-            details={"trade_id": tid, "from_user_id": sender_id, "offer_type": kind, "asset": asset, "amount": amount},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"âœ… Trade `{tid}` accepted.")
-    if request_cash >= max(50000.0, BUSINESS_STARTER_CASH * 15) and get_guild_business_moderation_enabled(ctx.guild.id):
-        await send_mod_log(
-            ctx.guild,
-            "Business Suspicious Transfer",
-            moderator=ctx.author,
-            target=ctx.author,
-            channel=ctx.channel,
-            details=(
-                f"Trade `{tid}` settled with high requested cash `{_business_money(request_cash)}` "
-                f"from `<@{sender_id}>` to `<@{ctx.author.id}>`."
-            ),
-        )
-
-
-@bot.hybrid_command(name="trade_decline")
-@commands.cooldown(2, 5, commands.BucketType.user)
-@commands.guild_only()
-async def business_trade_decline_command(ctx: commands.Context, trade_id: str) -> None:
-    if not await _business_require_access(ctx, mutate=False):
-        return
-    tid = trade_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        offer = state["trades"]["open"].get(tid)
-        if not isinstance(offer, dict):
-            await ctx.send("Trade not found.")
-            return
-        if int(offer.get("to_user_id", 0)) != ctx.author.id and int(offer.get("from_user_id", 0)) != ctx.author.id:
-            await ctx.send("You cannot decline this trade.")
-            return
-        state["trades"]["open"].pop(tid, None)
-        _mark_business_dirty()
-    await ctx.send(f"âŒ Trade `{tid}` declined.")
-
-
-@bot.hybrid_command(name="auction_start")
-@commands.cooldown(2, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_auction_start_command(
-    ctx: commands.Context,
-    asset_type: str,
-    asset_id: str,
-    start_price: float,
-    duration_minutes: int,
-    qty: int = 1,
-) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    if start_price <= 0:
-        await ctx.send("Start price must be positive.")
-        return
-    if duration_minutes < 1 or duration_minutes > 240:
-        await ctx.send("Duration must be between `1` and `240` minutes.")
-        return
-    normalized = asset_type.strip().lower()
-    if normalized not in {"stock", "property"}:
-        await ctx.send("asset_type must be `stock` or `property`.")
-        return
-
-    async with BUSINESS_STATE_LOCK:
-        if _business_user_open_auction_count(ctx.author.id) >= BUSINESS_MAX_OPEN_AUCTIONS:
-            await ctx.send(f"You already have `{BUSINESS_MAX_OPEN_AUCTIONS}` open auctions.")
-            return
-        state = get_business_state()
-        seller = _business_get_user(ctx.author.id)
-        ref = asset_id.strip().upper()
-        if normalized == "stock":
-            if qty < 1:
-                await ctx.send("Quantity must be at least `1`.")
-                return
-            holding = seller.get("portfolio", {}).get(ref)
-            if not isinstance(holding, dict) or int(holding.get("qty", 0)) < qty:
-                await ctx.send(f"You do not have `{qty}` `{ref}` shares.")
-                return
-            if not _business_remove_stock_from_user(seller, ref, qty):
-                await ctx.send("Failed to lock stock for auction.")
-                return
-        else:
-            plot = state["real_estate"]["plots"].get(ref)
-            if not isinstance(plot, dict) or str(plot.get("owner_id")) != str(ctx.author.id):
-                await ctx.send("You do not own this property.")
-                return
-            if plot.get("auction_lock"):
-                await ctx.send("This property is already in an auction.")
-                return
-            plot["auction_lock"] = True
-            qty = 1
-
-        auction_id = _business_next_id("auction")
-        auction = {
-            "id": auction_id,
-            "seller_id": ctx.author.id,
-            "asset_type": normalized,
-            "asset_ref": ref,
-            "qty": int(qty),
-            "start_price": float(start_price),
-            "highest_bid": 0.0,
-            "highest_bidder": None,
-            "bids": [],
-            "start_ts": _business_now_ts(),
-            "end_ts": _business_now_ts() + (duration_minutes * 60),
-            "guild_id": ctx.guild.id,
-            "channel_id": ctx.channel.id,
-        }
-        state["auctions"]["active"][auction_id] = auction
-        _mark_business_dirty()
-    await ctx.send(
-        f"ðŸ“£ Auction `{auction_id}` started.\n"
-        f"Asset: `{normalized} {asset_id.upper()} x{qty}` | Start: `{_business_money(start_price)}` | "
-        f"Duration: `{duration_minutes}` min"
-    )
-
-
-@bot.hybrid_command(name="bid")
-@commands.cooldown(2, 4, commands.BucketType.user)
-@commands.guild_only()
-async def business_bid_command(ctx: commands.Context, auction_id: str, amount: float) -> None:
-    if not await _business_require_access(ctx, mutate=True):
-        return
-    aid = auction_id.strip().upper()
-    if amount <= 0:
-        await ctx.send("Bid amount must be positive.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        auction = state["auctions"]["active"].get(aid)
-        if not isinstance(auction, dict):
-            await ctx.send("Auction not found.")
-            return
-        if _business_now_ts() >= float(auction.get("end_ts", 0.0)):
-            pass
-    if _business_now_ts() >= float(auction.get("end_ts", 0.0)):
-        summary = await _business_settle_auction(aid, reason="late_bid")
-        await ctx.send(f"Auction already ended. {summary}")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        auction = state["auctions"]["active"].get(aid)
-        if not isinstance(auction, dict):
-            await ctx.send("Auction not found.")
-            return
-        if int(auction.get("seller_id", 0)) == ctx.author.id:
-            await ctx.send("You cannot bid on your own auction.")
-            return
-        user = _business_get_user(ctx.author.id)
-        if float(user.get("cash", 0.0)) < amount:
-            await ctx.send("Insufficient cash for this bid.")
-            return
-        minimum = float(auction.get("highest_bid", 0.0))
-        if minimum <= 0:
-            minimum = float(auction.get("start_price", 0.0))
-        else:
-            minimum += max(50.0, minimum * 0.02)
-        if amount < minimum:
-            await ctx.send(f"Bid too low. Minimum required: `{_business_money(minimum)}`.")
-            return
-
-        auction["highest_bid"] = float(amount)
-        auction["highest_bidder"] = ctx.author.id
-        bids = auction.setdefault("bids", [])
-        if isinstance(bids, list):
-            bids.append({"user_id": ctx.author.id, "amount": float(amount), "ts": _business_now_ts()})
-            if len(bids) > 40:
-                del bids[:-40]
-        remaining = float(auction.get("end_ts", 0.0)) - _business_now_ts()
-        if remaining <= BUSINESS_AUCTION_SNIPING_WINDOW_SECONDS:
-            auction["end_ts"] = float(auction.get("end_ts", 0.0)) + BUSINESS_AUCTION_SNIPING_EXTEND_SECONDS
-        _mark_business_dirty()
-    await ctx.send(f"âœ… Bid accepted on `{aid}`: `{_business_money(amount)}`.")
-
-
-@bot.hybrid_command(name="auctions")
-@commands.cooldown(3, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_auctions_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        active = list(state["auctions"]["active"].values())
-    if not active:
-        await ctx.send("No active auctions right now.")
-        return
-    lines = []
-    now_ts = _business_now_ts()
-    for auction in sorted(active, key=lambda a: float(a.get("end_ts", 0.0)))[:15]:
-        if not isinstance(auction, dict):
-            continue
-        left = max(0, int((float(auction.get("end_ts", 0.0)) - now_ts) / 60))
-        price = float(auction.get("highest_bid", 0.0) or 0.0)
-        if price <= 0:
-            price = float(auction.get("start_price", 0.0))
-        lines.append(
-            f"`{auction.get('id')}` {auction.get('asset_type')} `{auction.get('asset_ref')}` "
-            f"x{auction.get('qty')} | bid `{_business_money(price)}` | `{left}m` left"
-        )
-    await ctx.send("ðŸ **Active Auctions**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="bizleaderboard")
-@commands.cooldown(2, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_leaderboard_command(ctx: commands.Context, metric: str = "networth") -> None:
-    if not await _business_require_access(ctx):
-        return
-    normalized = metric.strip().lower()
-    if normalized not in {"cash", "networth", "income"}:
-        await ctx.send("Metric must be `cash`, `networth`, or `income`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        rows: list[tuple[int, float]] = []
-        for uid_text, payload in state["users"].items():
-            if not str(uid_text).isdigit() or not isinstance(payload, dict):
-                continue
-            uid = int(uid_text)
-            if normalized == "cash":
-                score = float(payload.get("cash", 0.0))
-            elif normalized == "income":
-                score = float(payload.get("income_total", 0.0))
-            else:
-                score = _business_networth(uid)
-            rows.append((uid, score))
-    rows.sort(key=lambda item: item[1], reverse=True)
-    if not rows:
-        await ctx.send("Business leaderboard is empty.")
-        return
-    lines: list[str] = []
-    for idx, (uid, score) in enumerate(rows[:10], start=1):
-        member = ctx.guild.get_member(uid)
-        name = member.display_name if isinstance(member, discord.Member) else str(uid)
-        lines.append(f"{idx}. **{name}** - `{_business_money(score)}`")
-    await ctx.send(f"ðŸ† **Business Leaderboard ({normalized})**\n" + "\n".join(lines))
-
-
-@bot.hybrid_command(name="bizprofile")
-@commands.cooldown(3, 12, commands.BucketType.user)
-@commands.guild_only()
-async def business_profile_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    if not await _business_require_access(ctx):
-        return
-    target = member or ctx.author
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(target.id)
-        cash = float(user.get("cash", 0.0))
-        net = _business_networth(target.id)
-        debt = _business_debt_total(user)
-        properties = len(list(user.get("properties", [])))
-        stock_holdings = len(list(user.get("portfolio", {}).keys())) if isinstance(user.get("portfolio"), dict) else 0
-        commodity_holdings = (
-            len(list(user.get("commodity_portfolio", {}).keys()))
-            if isinstance(user.get("commodity_portfolio"), dict)
-            else 0
-        )
-        crypto_holdings = (
-            len(list(user.get("crypto_portfolio", {}).keys()))
-            if isinstance(user.get("crypto_portfolio"), dict)
-            else 0
-        )
-        businesses = len(list(user.get("business_ids", [])))
-        credit_score = int(user.get("credit_score", 650) or 650)
-        tax_liability = float(user.get("tax_liability", 0.0) or 0.0)
-        income_total = float(user.get("income_total", 0.0))
-        claim_streak = int(user.get("daily", {}).get("streak", 0)) if isinstance(user.get("daily"), dict) else 0
-    tip = ""
-    if target.id == ctx.author.id:
-        tip = await _business_get_personalized_tip(
-            ctx.guild.id,
-            ctx.author.id,
-            context="profile_review",
-        )
-    await ctx.send(
-        f"ðŸ‘¤ **Business Profile - {target.display_name}**\n"
-        f"Cash: `{_business_money(cash)}`\n"
-        f"Net worth: `{_business_money(net)}`\n"
-        f"Debt: `{_business_money(debt)}`\n"
-        f"Holdings: stocks `{stock_holdings}` | commodities `{commodity_holdings}` | crypto `{crypto_holdings}`\n"
-        f"Properties: `{properties}` | Businesses: `{businesses}`\n"
-        f"Credit score: `{credit_score}` | Tax liability: `{_business_money(tax_liability)}`\n"
-        f"Total passive income earned: `{_business_money(income_total)}`\n"
-        f"Daily claim streak: `{claim_streak}`"
-        + (f"\n{tip}" if tip else "")
-    )
-
-
-@bot.hybrid_command(name="marketnews")
-@commands.cooldown(3, 8, commands.BucketType.user)
-@commands.guild_only()
-async def business_market_news_command(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx):
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        news = str(state["market"].get("last_news", "No market update yet."))
-        commodity_news = str(state.get("commodities", {}).get("last_news", ""))
-        crypto_news = str(state.get("crypto", {}).get("last_news", ""))
-        history = state["market"].get("history", [])
-        recent = history[-3:] if isinstance(history, list) else []
-        dynamic = _business_get_ai_dynamic(state)
-        headline = str(dynamic.get("headline", "")).strip()
-    lines = [f"- {item.get('news', '')}" for item in recent if isinstance(item, dict)]
-    if not lines:
-        lines = ["- No recent events."]
-    headline_line = f"\nAI mood: `{headline}`" if headline else ""
-    await ctx.send(
-        "ðŸ—žï¸ **Market News**\n"
-        + news
-        + (f"\n{commodity_news}" if commodity_news else "")
-        + (f"\n{crypto_news}" if crypto_news else "")
-        + headline_line
-        + "\n\nRecent updates:\n"
-        + "\n".join(lines)
-    )
-
-
-@bot.hybrid_command(name="ledger")
-@commands.cooldown(3, 10, commands.BucketType.user)
-@commands.guild_only()
-async def business_ledger_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    if not await _business_require_access(ctx):
-        return
-    target_id = member.id if member else None
-    async with BUSINESS_STATE_LOCK:
-        entries = list(get_business_state().get("ledger", []))
-    entries = [entry for entry in entries if isinstance(entry, dict)]
-    if target_id is not None:
-        entries = [entry for entry in entries if int(entry.get("user_id", 0) or 0) == target_id]
-    if not entries:
-        await ctx.send("No ledger entries found.")
-        return
-    entries = entries[-12:]
-    lines = []
-    for entry in entries:
-        amount = float(entry.get("amount", 0.0))
-        lines.append(
-            f"`{entry.get('id')}` `{entry.get('action')}` `{amount:+,.0f}` "
-            f"user `{entry.get('user_id')}`"
-        )
-    await ctx.send("ðŸ“’ **Business Ledger (latest)**\n" + "\n".join(lines))
-
-
-@bot.hybrid_group(name="bizadmin", invoke_without_command=True)
-@commands.guild_only()
-async def bizadmin_group(ctx: commands.Context) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    await ctx.send(
-        f"Usage: `{PREFIX}bizadmin <freeze|unfreeze|grant|setcash|reverse|settax|marketpause|audit>` ..."
-    )
-
-
-@bizadmin_group.command(name="freeze")
-async def bizadmin_freeze(ctx: commands.Context, member: discord.Member) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    async with BUSINESS_STATE_LOCK:
-        _business_set_user_frozen(member.id, True)
-    await ctx.send(f"ðŸ”’ Froze business account for {member.mention}.")
-
-
-@bizadmin_group.command(name="unfreeze")
-async def bizadmin_unfreeze(ctx: commands.Context, member: discord.Member) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    async with BUSINESS_STATE_LOCK:
-        _business_set_user_frozen(member.id, False)
-    await ctx.send(f"ðŸ”“ Unfroze business account for {member.mention}.")
-
-
-@bizadmin_group.command(name="grant")
-async def bizadmin_grant(ctx: commands.Context, member: discord.Member, amount: float) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    if amount <= 0:
-        await ctx.send("Amount must be positive.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(member.id)
-        user["cash"] = float(user.get("cash", 0.0)) + amount
-        tx_id = _business_add_ledger_entry(
-            action="admin_grant",
-            user_id=member.id,
-            amount=amount,
-            details={"moderator_id": ctx.author.id},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"Granted `{_business_money(amount)}` to {member.mention}. Tx: `{tx_id}`")
-    if amount >= max(50000.0, BUSINESS_STARTER_CASH * 15) and get_guild_business_moderation_enabled(ctx.guild.id):
-        await send_mod_log(
-            ctx.guild,
-            "Business Suspicious Transfer",
-            moderator=ctx.author,
-            target=member,
-            channel=ctx.channel,
-            details=f"Large grant `{_business_money(amount)}` | tx `{tx_id}`",
-        )
-
-
-@bizadmin_group.command(name="setcash")
-async def bizadmin_setcash(ctx: commands.Context, member: discord.Member, amount: float) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    if amount < 0:
-        await ctx.send("Cash cannot be negative.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        user = _business_get_user(member.id)
-        old_cash = float(user.get("cash", 0.0))
-        user["cash"] = float(amount)
-        tx_id = _business_add_ledger_entry(
-            action="admin_setcash",
-            user_id=member.id,
-            amount=float(amount) - old_cash,
-            details={"moderator_id": ctx.author.id, "old_cash": old_cash, "new_cash": amount},
-        )
-        _mark_business_dirty()
-    await ctx.send(
-        f"Set cash for {member.mention} from `{_business_money(old_cash)}` to `{_business_money(amount)}`. "
-        f"Tx: `{tx_id}`"
-    )
-
-
-@bizadmin_group.command(name="reverse")
-async def bizadmin_reverse(ctx: commands.Context, tx_id: str) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    tid = tx_id.strip().upper()
-    async with BUSINESS_STATE_LOCK:
-        rollback = BUSINESS_TX_ROLLBACK_CACHE.get(tid)
-        if not isinstance(rollback, dict):
-            await ctx.send("Rollback data not available for this transaction.")
-            return
-        rollback_type = str(rollback.get("type", ""))
-        user_id = int(rollback.get("user_id", 0))
-        user = _business_get_user(user_id)
-        if rollback_type == "stock_buy":
-            symbol = str(rollback.get("symbol", ""))
-            qty = int(rollback.get("qty", 0))
-            if qty > 0:
-                _business_remove_stock_from_user(user, symbol, qty)
-            user["cash"] = float(user.get("cash", 0.0)) + float(rollback.get("cash_delta", 0.0))
-        elif rollback_type == "stock_sell":
-            symbol = str(rollback.get("symbol", ""))
-            qty = int(rollback.get("qty", 0))
-            user["cash"] = float(user.get("cash", 0.0)) + float(rollback.get("cash_delta", 0.0))
-            _business_add_stock_to_user(user, symbol, qty, 0.0)
-        else:
-            await ctx.send("This transaction type is not reversible automatically.")
-            return
-        _business_add_ledger_entry(
-            action="admin_reverse",
-            user_id=user_id,
-            amount=0.0,
-            details={"moderator_id": ctx.author.id, "source_tx_id": tid, "rollback_type": rollback_type},
-        )
-        _mark_business_dirty()
-    await ctx.send(f"Reversed transaction `{tid}`.")
-
-
-@bizadmin_group.command(name="settax")
-async def bizadmin_settax(ctx: commands.Context, key: str, value: float) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    key_map = {
-        "transaction": "transaction_fee_rate",
-        "transaction_fee_rate": "transaction_fee_rate",
-        "property_tax": "property_tax_rate",
-        "property_tax_rate": "property_tax_rate",
-        "maintenance": "property_maintenance_rate",
-        "property_maintenance_rate": "property_maintenance_rate",
-        "gains_short": "capital_gains_short_rate",
-        "capital_gains_short_rate": "capital_gains_short_rate",
-        "gains_long": "capital_gains_long_rate",
-        "capital_gains_long_rate": "capital_gains_long_rate",
-    }
-    normalized = key_map.get(key.strip().lower())
-    if normalized is None:
-        await ctx.send("Key must be transaction/property_tax/maintenance/gains_short/gains_long.")
-        return
-    if value < 0 or value > 0.5:
-        await ctx.send("Value must be between `0` and `0.5`.")
-        return
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        if normalized in {"capital_gains_short_rate", "capital_gains_long_rate"}:
-            tax_state = state.setdefault("tax", {})
-            tax_state[normalized] = float(value)
-        else:
-            state["governance"][normalized] = float(value)
-            set_guild_business_tax_overrides(ctx.guild.id, {normalized: float(value)})
-        _mark_business_dirty()
-    await ctx.send(f"Updated `{normalized}` to `{value:.4f}`.")
-
-
-@bizadmin_group.command(name="marketpause")
-async def bizadmin_marketpause(ctx: commands.Context, mode: str) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    normalized = mode.strip().lower()
-    if normalized not in {"on", "off"}:
-        await ctx.send(f"Usage: `{PREFIX}bizadmin marketpause <on|off>`")
-        return
-    paused = normalized == "on"
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        state["governance"]["market_paused"] = paused
-        set_guild_business_market_paused(ctx.guild.id, paused)
-        _mark_business_dirty()
-    await ctx.send(f"Market pause is now **{'on' if paused else 'off'}**.")
-
-
-@bizadmin_group.command(name="enable")
-async def bizadmin_enable(ctx: commands.Context, mode: str) -> None:
-    if not await _business_require_access(
-        ctx,
-        require_mod=True,
-        check_cooldown=False,
-        allow_when_disabled=True,
-    ):
-        return
-    normalized = mode.strip().lower()
-    if normalized not in {"on", "off"}:
-        await ctx.send(f"Usage: `{PREFIX}bizadmin enable <on|off>`")
-        return
-    enabled = normalized == "on"
-    set_guild_business_enabled(ctx.guild.id, enabled)
-    await ctx.send(f"Business mode is now **{'enabled' if enabled else 'disabled'}** in this server.")
-
-
-@bizadmin_group.command(name="moderation")
-async def bizadmin_moderation(ctx: commands.Context, mode: str) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    normalized = mode.strip().lower()
-    if normalized not in {"on", "off"}:
-        await ctx.send(f"Usage: `{PREFIX}bizadmin moderation <on|off>`")
-        return
-    enabled = normalized == "on"
-    set_guild_business_moderation_enabled(ctx.guild.id, enabled)
-    await ctx.send(f"Business moderation hooks are now **{'enabled' if enabled else 'disabled'}**.")
-
-
-@bizadmin_group.command(name="audit")
-async def bizadmin_audit(ctx: commands.Context, audit_type: str = "user", value: str | None = None) -> None:
-    if not await _business_require_access(ctx, require_mod=True, check_cooldown=False):
-        return
-    kind = audit_type.strip().lower()
-    async with BUSINESS_STATE_LOCK:
-        state = get_business_state()
-        if kind == "tx" and value:
-            tx = next((entry for entry in state["ledger"] if str(entry.get("id")) == value.upper()), None)
-            if not isinstance(tx, dict):
-                await ctx.send("Transaction not found.")
-                return
-            await ctx.send(
-                f"Audit tx `{tx.get('id')}`: action `{tx.get('action')}`, user `{tx.get('user_id')}`, "
-                f"amount `{float(tx.get('amount', 0.0)):+,.0f}`."
-            )
-            return
-
-        target: discord.Member | None = None
-        if value:
-            if value.isdigit():
-                target = ctx.guild.get_member(int(value))
-            if target is None:
-                target = discord.utils.find(lambda m: m.display_name.lower() == value.lower(), ctx.guild.members)
-        if target is None:
-            target = ctx.author
-        user = _business_get_user(target.id)
-        await ctx.send(
-            f"Audit user **{target.display_name}**:\n"
-            f"Cash `{_business_money(float(user.get('cash', 0.0)))}`\n"
-            f"Net worth `{_business_money(_business_networth(target.id))}`\n"
-            f"Debt `{_business_money(_business_debt_total(user))}`\n"
-            f"Flags `{user.get('flags', {})}` | Frozen `{_business_is_user_frozen(target.id)}`"
-        )
 
 
 @bot.command(name="join")
@@ -21013,6 +13733,8 @@ async def psych_command(ctx: commands.Context, *, input_text: str | None = None)
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def my_vibe_command(ctx: commands.Context, count: int = VIBE_DEFAULT_MESSAGE_COUNT) -> None:
+    if await refuse_fun_excluded(ctx, ctx.author):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if not is_ai_configured():
@@ -21058,6 +13780,8 @@ async def my_vibe_command(ctx: commands.Context, count: int = VIBE_DEFAULT_MESSA
 async def vibe_command(
     ctx: commands.Context, member: discord.Member, count: int = VIBE_DEFAULT_MESSAGE_COUNT
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot:
@@ -21105,6 +13829,8 @@ async def vibe_command(
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def vibecheck_command(ctx: commands.Context, member: discord.Member) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot:
@@ -21142,6 +13868,8 @@ async def roast_command(
     member: discord.Member,
     style: Literal["soft", "friendly", "brutal"] = "friendly",
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if member.bot:
         await ctx.send("I do not roast bot accounts.")
         return
@@ -21655,195 +14383,6 @@ async def arcreport_command(
     await send_chunked(ctx, result)
 
 
-@bot.hybrid_command(name="aicrush")
-@commands.cooldown(2, 60, commands.BucketType.user)
-@commands.guild_only()
-async def aicrush_command(ctx: commands.Context, member: discord.Member) -> None:
-    if member.bot:
-        await ctx.send("This command is for server members only.")
-        return
-    if not await enforce_fun_rate_limit_ctx(ctx):
-        return
-
-    cache_key = (ctx.guild.id, member.id)
-    now = time.monotonic()
-    guild_aicrush_state = get_guild_aicrush_state(ctx.guild.id)
-    channels_state = guild_aicrush_state.get("channels", {})
-    fully_scanned = 0
-    channels_total = len(channels_state) if isinstance(channels_state, dict) else 0
-    if isinstance(channels_state, dict):
-        fully_scanned = sum(
-            1
-            for row in channels_state.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_aicrush_state.get("meta", {})
-    last_backfill_ts = float(meta.get("last_backfill_ts", 0.0) or 0.0) if isinstance(meta, dict) else 0.0
-    cache_allowed = (
-        channels_total > 0
-        and fully_scanned >= channels_total
-        and last_backfill_ts > 0
-        and (time.time() - last_backfill_ts) <= AICRUSH_STATE_STALE_SECONDS
-    )
-    cached = AICRUSH_RESULT_CACHE.get(cache_key)
-    if cache_allowed and cached and now - cached[0] < AICRUSH_CACHE_SECONDS:
-        await send_chunked(ctx, cached[1] + "\n\n_(Cached result to avoid rate limits)_")
-        return
-
-    scan_lock = AICRUSH_LOCKS[cache_key]
-    if scan_lock.locked():
-        await ctx.send("`aicrush` scan already running for that user. Please wait a few seconds.")
-        return
-
-    async with ctx.typing():
-        async with scan_lock:
-            backfill_summary = await run_aicrush_backfill(
-                ctx.guild,
-                message_budget=AICRUSH_COMMAND_MAX_BACKFILL_MESSAGES,
-                time_budget_seconds=AICRUSH_COMMAND_MAX_BACKFILL_SECONDS,
-            )
-            context = await collect_aicrush_interactions(ctx.guild, member.id)
-            crush_pool, target_gender = await build_aicrush_directional_candidate_pool(
-                ctx.guild,
-                member,
-                context,
-                direction="crush",
-                limit=10,
-            )
-            admirer_pool, _ = await build_aicrush_directional_candidate_pool(
-                ctx.guild,
-                member,
-                context,
-                direction="admirer",
-                limit=10,
-            )
-
-            if not crush_pool and not admirer_pool:
-                coverage = context.scan_coverage
-                result = (
-                    f"[AI CRUSH] for {member.display_name}\n"
-                    "Not enough evidence yet after deep scan.\n"
-                    f"Coverage: channels `{coverage.get('channels_fully_scanned', 0)}/{coverage.get('channels_total', 0)}` | "
-                    f"indexed msgs `{coverage.get('messages_indexed', 0)}` | "
-                    f"target msgs `{context.target_message_count}` | "
-                    f"freshly scanned `{backfill_summary.get('scanned_messages', 0)}` in `{backfill_summary.get('passes', 0)}` passes.\n"
-                    "No replies, mentions, or plain-name references were concentrated enough around one member yet.\n\n"
-                    "[For fun only]"
-                )
-                AICRUSH_RESULT_CACHE[cache_key] = (time.monotonic(), result)
-                await send_chunked(ctx, result)
-                return
-
-            crush_pick_id, crush_reason, crush_ai_conf = await rerank_aicrush_candidates_with_ai(
-                member,
-                target_gender=target_gender,
-                context=context,
-                candidates=crush_pool,
-                direction="crush",
-            )
-            admirer_pick_id, admirer_reason, admirer_ai_conf = await rerank_aicrush_candidates_with_ai(
-                member,
-                target_gender=target_gender,
-                context=context,
-                candidates=admirer_pool,
-                direction="admirer",
-            )
-
-            crush_row = _aicrush_pick_row(crush_pool, crush_pick_id)
-            admirer_row = _aicrush_pick_row(admirer_pool, admirer_pick_id)
-            crush_confidence, crush_band = _aicrush_confidence_from_pool(crush_pool)
-            admirer_confidence, admirer_band = _aicrush_confidence_from_pool(admirer_pool)
-            crush_confidence = max(crush_confidence, crush_ai_conf)
-            admirer_confidence = max(admirer_confidence, admirer_ai_conf)
-
-            crush_member = crush_row.get("member") if isinstance(crush_row, dict) else None
-            admirer_member = admirer_row.get("member") if isinstance(admirer_row, dict) else None
-
-            if isinstance(crush_member, discord.Member):
-                history_key = (ctx.guild.id, member.id)
-                previous = AICRUSH_LAST_MATCHES.get(history_key)
-                cooldown_seconds = AICRUSH_MATCH_COOLDOWN_HOURS * 3600
-                if (
-                    previous is not None
-                    and time.monotonic() - previous[1] < cooldown_seconds
-                    and previous[0] == crush_member.id
-                    and len(crush_pool) > 1
-                ):
-                    alt = crush_pool[1]
-                    alt_member = alt.get("member")
-                    if (
-                        isinstance(alt_member, discord.Member)
-                        and float(alt.get("heuristic_score", 0.0))
-                        >= float(crush_row.get("heuristic_score", 0.0)) * 0.72
-                    ):
-                        crush_row = alt
-                        crush_member = alt_member
-                AICRUSH_LAST_MATCHES[history_key] = (crush_member.id, time.monotonic())
-
-            explanation = await build_aicrush_pair_explanation(
-                member,
-                crush_row=crush_row,
-                admirer_row=admirer_row,
-                context=context,
-                crush_confidence=crush_confidence,
-                admirer_confidence=admirer_confidence,
-            )
-
-    mutual_signal = (
-        isinstance(crush_member, discord.Member)
-        and isinstance(admirer_member, discord.Member)
-        and crush_member.id == admirer_member.id
-    )
-    crush_line = (
-        f"{crush_member.mention} | confidence `{int(crush_confidence * 100)}%` ({crush_band})"
-        if isinstance(crush_member, discord.Member)
-        else f"No clear crush target yet | confidence `{int(crush_confidence * 100)}%` ({crush_band})"
-    )
-    admirer_line = (
-        f"{admirer_member.mention} | confidence `{int(admirer_confidence * 100)}%` ({admirer_band})"
-        if isinstance(admirer_member, discord.Member)
-        else f"No clear admirer yet | confidence `{int(admirer_confidence * 100)}%` ({admirer_band})"
-    )
-    low_data_note = ""
-    low_data_reasons: list[str] = []
-    if context.target_message_count <= 4:
-        low_data_reasons.append("very few target-authored messages")
-    if (
-        context.scan_coverage.get("channels_total", 0) > 0
-        and context.scan_coverage.get("channels_fully_scanned", 0)
-        < context.scan_coverage.get("channels_total", 0)
-    ):
-        low_data_reasons.append("historical backfill still in progress")
-    if low_data_reasons:
-        low_data_note = "\nEvidence note: " + "; ".join(low_data_reasons) + "."
-
-    coverage = context.scan_coverage
-    rationale_lines = []
-    if crush_reason:
-        rationale_lines.append(f"Crush rationale: {crush_reason}")
-    if admirer_reason:
-        rationale_lines.append(f"Admirer rationale: {admirer_reason}")
-    rationale_text = "\n".join(rationale_lines)
-    if rationale_text:
-        rationale_text = f"\n{rationale_text}"
-
-    result = (
-        f"[AI CRUSH] for {member.display_name}\n"
-        f"Likely crush of {member.display_name}: {crush_line}\n"
-        f"Likely admirer of {member.display_name}: {admirer_line}\n"
-        f"Mutual signal: `{'yes' if mutual_signal else 'no'}`\n"
-        f"Why:\n{explanation}{rationale_text}\n"
-        f"Coverage: channels `{coverage.get('channels_fully_scanned', 0)}/{coverage.get('channels_total', 0)}` | "
-        f"indexed msgs `{coverage.get('messages_indexed', 0)}` | "
-        f"target msgs `{context.target_message_count}` | "
-        f"freshly scanned `{backfill_summary.get('scanned_messages', 0)}` in `{backfill_summary.get('passes', 0)}` passes{low_data_note}\n"
-        "Engagement prompt: Reply with the ship-name or call out the plot twist.\n\n"
-        "[For fun only]"
-    )
-    AICRUSH_RESULT_CACHE[cache_key] = (time.monotonic(), result)
-    await send_chunked(ctx, result)
-
-
 @bot.hybrid_command(name="altfinder")
 @commands.cooldown(2, 90, commands.BucketType.user)
 @commands.guild_only()
@@ -22034,7 +14573,7 @@ async def suspectshow_command(ctx: commands.Context, target: discord.Member) -> 
     await ctx.send(f"Suspects for {target.mention}: {', '.join(labels)}")
 
 
-@bot.hybrid_command(name="suspectclear")
+@bot.command(name="suspectclear")
 @commands.cooldown(2, 10, commands.BucketType.user)
 @commands.guild_only()
 async def suspectclear_command(ctx: commands.Context, target: discord.Member) -> None:
@@ -22049,6 +14588,8 @@ async def suspectclear_command(ctx: commands.Context, target: discord.Member) ->
 @commands.cooldown(2, 60, commands.BucketType.user)
 @commands.guild_only()
 async def analyze_command(ctx: commands.Context, member: discord.Member) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if member.bot:
         await ctx.send("Bot accounts are not supported for analysis.")
         return
@@ -22169,6 +14710,8 @@ async def analyze_command(ctx: commands.Context, member: discord.Member) -> None
 async def lie_detector_command(
     ctx: commands.Context, member: discord.Member, *, statement: str
 ) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if not is_ai_configured():
@@ -22335,6 +14878,8 @@ async def argument_command(ctx: commands.Context, *, topic: str) -> None:
 @commands.cooldown(2, 75, commands.BucketType.user)
 @commands.guild_only()
 async def debate_command(ctx: commands.Context, member: discord.Member, *, topic: str) -> None:
+    if await refuse_fun_excluded(ctx, member):
+        return
     if not await enforce_fun_rate_limit_ctx(ctx):
         return
     if member.bot or member.id == ctx.author.id:
@@ -23119,7 +15664,7 @@ async def wipeme_command(ctx: commands.Context, amount: str = "all", *, filters:
     await run_message_wipe(ctx, ctx.author, amount, filters, self_service=True)
 
 
-@bot.hybrid_command(name="wipestop")
+@bot.command(name="wipestop")
 @commands.guild_only()
 async def wipestop_command(ctx: commands.Context) -> None:
     job = WIPE_JOBS.get(ctx.guild.id)
@@ -23136,10 +15681,9 @@ async def wipestop_command(ctx: commands.Context) -> None:
     await ctx.send("⏹️ Stopping the wipe after the current step.")
 
 
-@bot.hybrid_command(name="selfwipe")
+@bot.command(name="selfwipe")
 @commands.guild_only()
 @commands.has_permissions(manage_guild=True)
-@discord.app_commands.describe(mode="on, off, or status")
 async def selfwipe_command(ctx: commands.Context, mode: str = "status") -> None:
     mode = mode.strip().lower()
     if mode in {"on", "enable", "true"}:
@@ -23153,7 +15697,7 @@ async def selfwipe_command(ctx: commands.Context, mode: str = "status") -> None:
         await ctx.send(f"Self-service wipe is **{state}**. Use `{PREFIX}selfwipe on` or `off`.")
 
 
-@bot.hybrid_command(name="wipehelp")
+@bot.command(name="wipehelp")
 async def wipehelp_command(ctx: commands.Context) -> None:
     await ctx.send(WIPE_HELP_TEXT)
 
@@ -23253,12 +15797,18 @@ async def unmute_member(
     )
 
 
+async def set_channel_send_locked(
+    channel: discord.abc.GuildChannel, guild: discord.Guild, locked: bool, reason: str
+) -> None:
+    overwrite = channel.overwrites_for(guild.default_role)
+    overwrite.send_messages = False if locked else None
+    await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
+
+
 @bot.command(name="lock")
 @commands.has_permissions(manage_channels=True)
 async def lock_channel(ctx: commands.Context, *, reason: str = "No reason provided.") -> None:
-    overwrite = ctx.channel.overwrites_for(ctx.guild.default_role)
-    overwrite.send_messages = False
-    await ctx.channel.set_permissions(ctx.guild.default_role, overwrite=overwrite, reason=reason)
+    await set_channel_send_locked(ctx.channel, ctx.guild, True, reason)
     await ctx.send(f"Locked {ctx.channel.mention}. Reason: {reason}")
     await send_mod_log(
         ctx.guild,
@@ -23272,9 +15822,7 @@ async def lock_channel(ctx: commands.Context, *, reason: str = "No reason provid
 @bot.command(name="unlock")
 @commands.has_permissions(manage_channels=True)
 async def unlock_channel(ctx: commands.Context, *, reason: str = "No reason provided.") -> None:
-    overwrite = ctx.channel.overwrites_for(ctx.guild.default_role)
-    overwrite.send_messages = None
-    await ctx.channel.set_permissions(ctx.guild.default_role, overwrite=overwrite, reason=reason)
+    await set_channel_send_locked(ctx.channel, ctx.guild, False, reason)
     await ctx.send(f"Unlocked {ctx.channel.mention}. Reason: {reason}")
     await send_mod_log(
         ctx.guild,
@@ -23302,26 +15850,30 @@ async def slowmode_channel(ctx: commands.Context, seconds: int) -> None:
     )
 
 
-@bot.command(name="warn")
-@commands.has_permissions(manage_messages=True)
-async def warn_member(
-    ctx: commands.Context, member: discord.Member, *, reason: str
-) -> None:
+def add_member_warning(guild_id: int, member_id: int, reason: str, moderator_id: int) -> int:
+    """Record a warning and return the member's new total."""
     warnings = load_warnings()
-    guild_key = str(ctx.guild.id)
-    user_key = str(member.id)
+    guild_key = str(guild_id)
+    user_key = str(member_id)
 
     warnings.setdefault(guild_key, {}).setdefault(user_key, [])
     warnings[guild_key][user_key].append(
         {
             "reason": reason,
-            "moderator_id": ctx.author.id,
+            "moderator_id": moderator_id,
             "timestamp": discord.utils.utcnow().isoformat(),
         }
     )
     save_warnings(warnings)
+    return len(warnings[guild_key][user_key])
 
-    total = len(warnings[guild_key][user_key])
+
+@bot.command(name="warn")
+@commands.has_permissions(manage_messages=True)
+async def warn_member(
+    ctx: commands.Context, member: discord.Member, *, reason: str
+) -> None:
+    total = add_member_warning(ctx.guild.id, member.id, reason, ctx.author.id)
     await ctx.send(f"Warned {member.mention}. Total warnings: `{total}`.")
     await send_mod_log(
         ctx.guild,
@@ -23379,6 +15931,703 @@ async def clear_warnings(ctx: commands.Context, member: discord.Member) -> None:
     await ctx.send(f"{member.mention} has no warnings.")
 
 
+# ---------------------------------------------------------------------------
+# Agent (&agent): tool registry over existing bot functions + plan-act-check loop
+# ---------------------------------------------------------------------------
+
+AGENT_LIMITS = agent_core.load_agent_limits(os.environ)
+AGENT_MAX_TOKENS = env_int("AGENT_MAX_TOKENS", 500, 150)
+AGENT_WITHHELD_MESSAGE = "The agent's reply was withheld by this server's safety filter."
+AGENT_BLOCKED_CATEGORIES = {"scam_phishing", "harassment_toxic"}
+AGENT_FOLLOWUP_TASKS: set[asyncio.Task] = set()
+AGENT_NO_MENTIONS = discord.AllowedMentions.none()
+
+
+def screen_agent_text(text: str) -> tuple[str, str | None]:
+    """Run agent output through the bot's existing screening (bad words + AI-guard heuristics).
+
+    Returns ``(text_safe_to_post, problem_or_None)``.
+    """
+    content = str(text or "")
+    if matches_bad_word(content):
+        return AGENT_WITHHELD_MESSAGE, "Text contains a blocked word."
+    normalized, _ = _ai_mod_normalize_hinglish(content)
+    verdict = _ai_mod_heuristic_payload(content, normalized, corroborators={})
+    if verdict.get("category") in AGENT_BLOCKED_CATEGORIES:
+        return AGENT_WITHHELD_MESSAGE, f"Text was flagged as `{verdict.get('category')}`."
+    safe = content.replace("@everyone", "@​everyone").replace("@here", "@​here")
+    return safe, None
+
+
+def _agent_screen_text_args(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str | None:
+    for name, value in args.items():
+        if not isinstance(value, str):
+            continue
+        if "@everyone" in value or "@here" in value:
+            return f"`{name}` must not contain @everyone/@here."
+        _, problem = screen_agent_text(value)
+        if problem:
+            return f"`{name}` was rejected by the safety filter: {problem}"
+    return None
+
+
+async def _agent_member_info(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    roles = [role.name for role in reversed(member.roles) if role != ctx.guild.default_role]
+    return {
+        "id": member.id,
+        "name": str(member),
+        "display_name": member.display_name,
+        "bot": member.bot,
+        "joined_at": member.joined_at.isoformat() if member.joined_at else None,
+        "account_created_at": member.created_at.isoformat(),
+        "top_role": member.top_role.name,
+        "roles": roles[:10],
+        "timed_out": has_active_timeout(member),
+        "is_moderator": is_moderator(member),
+    }
+
+
+async def _agent_channel_info(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    channel = args["channel"]
+    overwrite = (
+        channel.overwrites_for(ctx.guild.default_role) if hasattr(channel, "overwrites_for") else None
+    )
+    return {
+        "id": channel.id,
+        "name": channel.name,
+        "type": str(channel.type),
+        "category": channel.category.name if getattr(channel, "category", None) else None,
+        "topic": getattr(channel, "topic", None),
+        "slowmode_seconds": getattr(channel, "slowmode_delay", 0),
+        "locked_for_everyone": bool(overwrite is not None and overwrite.send_messages is False),
+        "nsfw": bool(getattr(channel, "nsfw", False)),
+    }
+
+
+async def _agent_warn_count(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    member: discord.Member = args["member"]
+    entries = load_warnings().get(str(ctx.guild.id), {}).get(str(member.id), [])
+    return {
+        "member_id": member.id,
+        "total": len(entries),
+        "recent": [
+            {"reason": str(e.get("reason", ""))[:200], "timestamp": e.get("timestamp")}
+            for e in entries[-3:]
+            if isinstance(e, dict)
+        ],
+    }
+
+
+async def _agent_modlog_tail(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    channel_id = get_guild_mod_log_channel_id(ctx.guild.id)
+    log_channel = ctx.guild.get_channel(channel_id) if channel_id else None
+    if not isinstance(log_channel, discord.TextChannel):
+        return {"entries": [], "note": "No mod-log channel is configured."}
+    entries: list[dict[str, Any]] = []
+    async for message in log_channel.history(limit=int(args["limit"])):
+        for embed in message.embeds:
+            fields = {field.name: str(field.value)[:200] for field in embed.fields}
+            entries.append({"time": message.created_at.isoformat(), **fields})
+    return {"entries": entries}
+
+
+async def _agent_search_messages(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Search the bot's in-memory message windows; never reads channels the requester cannot."""
+    query = str(args["query"]).lower()
+    limit = int(args["limit"])
+    readable: dict[int, bool] = {}
+    seen: set[int] = set()
+    hits: list[WindowMessage] = []
+    for _, window in list(MESSAGE_WINDOW_CACHE.values()):
+        for entry in window:
+            if entry.message_id in seen or query not in entry.content.lower():
+                continue
+            if entry.channel_id not in readable:
+                channel = ctx.guild.get_channel(entry.channel_id)
+                readable[entry.channel_id] = bool(
+                    channel is not None and channel.permissions_for(ctx.author).read_messages
+                )
+            if not readable[entry.channel_id]:
+                continue
+            seen.add(entry.message_id)
+            hits.append(entry)
+    hits.sort(key=lambda entry: entry.created_at_ts, reverse=True)
+    return {
+        "matches": [
+            {
+                "channel_id": entry.channel_id,
+                "author": entry.author_display_name,
+                "author_id": entry.author_id,
+                "content": entry.content[:300],
+                "time": datetime.fromtimestamp(entry.created_at_ts, timezone.utc).isoformat(),
+            }
+            for entry in hits[:limit]
+        ],
+        "note": None if hits else "No matches in the bot's recent message buffers.",
+    }
+
+
+async def _agent_do_warn(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    member: discord.Member = args["member"]
+    total = add_member_warning(ctx.guild.id, member.id, args["reason"], ctx.actor.id)
+    return f"Warned {member.mention}. Total warnings: {total}."
+
+
+async def _agent_do_timeout(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    member: discord.Member = args["member"]
+    minutes = int(args["minutes"])
+    until = discord.utils.utcnow() + timedelta(minutes=minutes)
+    await member.timeout(until, reason=f"{args['reason']} (agent action confirmed by {ctx.actor})")
+    return f"Timed out {member.mention} for {minutes} minute(s)."
+
+
+async def _agent_do_lock(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    await set_channel_send_locked(channel, ctx.guild, True, args["reason"])
+    return f"Locked {channel.mention}."
+
+
+async def _agent_do_unlock(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    await set_channel_send_locked(channel, ctx.guild, False, args["reason"])
+    return f"Unlocked {channel.mention}."
+
+
+async def _agent_do_post_message(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    channel = args["channel"]
+    if not channel.permissions_for(ctx.actor).send_messages:
+        raise agent_tools.ToolError(f"You cannot send messages in {channel.mention}.")
+    text, problem = screen_agent_text(args["text"])
+    if problem:
+        raise agent_tools.ToolError(problem)
+    await channel.send(text, allowed_mentions=AGENT_NO_MENTIONS)
+    return f"Posted a message in {channel.mention}."
+
+
+async def _agent_do_schedule_followup(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> str:
+    minutes = int(args["minutes"])
+    text, problem = screen_agent_text(args["text"])
+    if problem:
+        raise agent_tools.ToolError(problem)
+    channel = ctx.channel  # follow-ups go only to the channel where &agent was invoked
+
+    async def fire_followup() -> None:
+        await asyncio.sleep(minutes * 60)
+        try:
+            await channel.send(f"Follow-up: {text}", allowed_mentions=AGENT_NO_MENTIONS)
+        except discord.HTTPException:
+            pass
+
+    task = asyncio.create_task(fire_followup())
+    AGENT_FOLLOWUP_TASKS.add(task)
+    task.add_done_callback(AGENT_FOLLOWUP_TASKS.discard)
+    return f"Follow-up scheduled in {channel.mention} in {minutes} minute(s)."
+
+
+def build_agent_registry() -> agent_tools.ToolRegistry:
+    A = agent_tools.ArgSpec
+    T = agent_tools.AgentTool
+    RO, CQ = agent_tools.READ_ONLY, agent_tools.CONSEQUENTIAL
+    member_arg = A("member", "member", "Member mention or ID.")
+    channel_opt = A("channel", "channel", "Channel mention or ID (defaults to the current channel).", required=False)
+    reason_arg = A("reason", "str", "Reason recorded in the mod-log.", max_length=300)
+    registry = agent_tools.ToolRegistry(is_moderator=is_moderator)
+    for tool in (
+        T("member_info", "Look up a member's profile, roles and timeout state.", (member_arg,), RO, _agent_member_info),
+        T("channel_info", "Look up a channel's topic, slowmode and lock state.", (channel_opt,), RO, _agent_channel_info),
+        T("warn_count", "Count a member's warnings and show the latest reasons.", (member_arg,), RO,
+          _agent_warn_count, requires_moderator=True),
+        T("modlog_tail", "Read the most recent mod-log entries.",
+          (A("limit", "int", "How many log messages to read.", required=False, default=5, minimum=1, maximum=10),),
+          RO, _agent_modlog_tail, requires_moderator=True),
+        T("search_messages", "Search the bot's recent in-memory message buffers for text.",
+          (A("query", "str", "Case-insensitive text to find.", max_length=100),
+           A("limit", "int", "Max matches.", required=False, default=5, minimum=1, maximum=10)),
+          RO, _agent_search_messages),
+        T("warn", "Warn a member (needs moderator confirmation).", (member_arg, reason_arg), CQ, _agent_do_warn,
+          required_permission="manage_messages", modlog_action="Warn", validate=_agent_screen_text_args),
+        T("timeout", "Time out a member (needs moderator confirmation).",
+          (member_arg, A("minutes", "int", "Timeout length in minutes.", minimum=1, maximum=40320), reason_arg),
+          CQ, _agent_do_timeout, required_permission="moderate_members", modlog_action="Mute",
+          validate=_agent_screen_text_args),
+        T("lock_channel", "Stop @everyone from sending messages in a channel (needs confirmation).",
+          (channel_opt, reason_arg), CQ, _agent_do_lock, required_permission="manage_channels",
+          modlog_action="Lock Channel", validate=_agent_screen_text_args),
+        T("unlock_channel", "Re-allow @everyone to send messages in a channel (needs confirmation).",
+          (channel_opt, reason_arg), CQ, _agent_do_unlock, required_permission="manage_channels",
+          modlog_action="Unlock Channel", validate=_agent_screen_text_args),
+        T("post_message", "Post a message as the bot (needs confirmation).",
+          (A("text", "str", "Message text.", max_length=1500), channel_opt), CQ, _agent_do_post_message,
+          modlog_action="Post Message", validate=_agent_screen_text_args),
+        T("schedule_followup", "Post a follow-up note in this channel after a delay (needs confirmation).",
+          (A("minutes", "int", "Delay in minutes.", minimum=1, maximum=1440),
+           A("text", "str", "Follow-up text.", max_length=500)),
+          CQ, _agent_do_schedule_followup, modlog_action="Schedule Follow-up", validate=_agent_screen_text_args),
+    ):
+        registry.register(tool)
+    return registry
+
+
+async def _agent_complete(messages: list[dict[str, str]]) -> str:
+    # Existing governor-routed completion path (Groq goes through GROQ_BUDGET).
+    return await request_ai_completion(
+        messages,
+        max_tokens=AGENT_MAX_TOKENS,
+        temperature=0.2,
+        policy_key="agent",
+        include_fallback_notice=False,
+    )
+
+
+AGENT_REGISTRY = build_agent_registry()
+AGENT_PENDING = agent_tools.PendingActionManager(is_moderator=is_moderator, mod_log=send_mod_log)
+AGENT_RUNNER = agent_core.AgentRunner(
+    registry=AGENT_REGISTRY,
+    pending=AGENT_PENDING,
+    complete=_agent_complete,
+    limits=AGENT_LIMITS,
+)
+
+
+@bot.command(name="agent")
+@commands.guild_only()
+@commands.cooldown(2, 20, commands.BucketType.user)
+async def agent_command(ctx: commands.Context, *, request: str | None = None) -> None:
+    if not is_ai_configured():
+        await ctx.channel.send(ai_setup_message())
+        return
+    request = (request or "").strip()
+    if not request:
+        await ctx.channel.send(f"Usage: `{PREFIX}agent <what you need>`")
+        return
+    if len(request) > 1500:
+        await ctx.channel.send("Agent requests must be under `1500` characters.")
+        return
+
+    agent_ctx = agent_tools.AgentContext(guild=ctx.guild, channel=ctx.channel, author=ctx.author)
+    async with ctx.typing():
+        result = await AGENT_RUNNER.run(request, agent_ctx)
+
+    reply, _ = screen_agent_text(result.reply)
+    for chunk in split_message(reply):
+        await ctx.channel.send(chunk, allowed_mentions=AGENT_NO_MENTIONS)
+
+    for action in result.pending_actions:
+        if action.status != agent_tools.PENDING:
+            continue
+        card, problem = screen_agent_text(agent_tools.render_card(action))
+        if problem:
+            AGENT_PENDING.expire(action.id)
+            await ctx.channel.send(f"Agent action #{action.id} was withheld by the safety filter.")
+            continue
+        view = agent_tools.build_pending_action_view(AGENT_PENDING, action)
+        view.message = await ctx.channel.send(card, view=view, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+# ---------------------------------------------------------------------------
+# Agentic automation (phase 3): scheduled agent tasks, escalation proposals,
+# engagement nudges. All OFF by default; enabled per server via the "agentic"
+# block in mod_config.json (see `&agentic`).
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Crush-o-Meter game (phase 4). Replaces the old history-mining aicrush.
+# ---------------------------------------------------------------------------
+
+CRUSH_GAME_STATE = crush_game.CrushGameState()
+GROQ_BUDGET.feature_caps.setdefault(
+    crush_game.FEATURE, env_int("CRUSH_GAME_DAILY_CAP", crush_game.DEFAULT_DAILY_CAP, 1)
+)
+GROQ_BUDGET.feature_caps.setdefault(
+    crush_game.FLAVOR_FEATURE, env_int("CRUSH_GAME_FLAVOR_DAILY_CAP", crush_game.DEFAULT_DAILY_CAP, 1)
+)
+
+
+CRUSH_GAME = crush_game.CrushGame(
+    state=CRUSH_GAME_STATE,
+    admit_feature=GROQ_BUDGET.try_admit_feature,
+    prefix=PREFIX,
+    flavor=None,  # the dice game is gone; this object only keeps &exclude / &wipefun opt-outs
+)
+
+
+def load_crush_game_state() -> None:
+    global CRUSH_GAME_STATE
+    # The legacy aicrush file is deliberately neither read nor deleted here.
+    CRUSH_GAME_STATE = crush_game.CrushGameState(read_state(CRUSH_GAME_STATE_KEY))
+    CRUSH_GAME.state = CRUSH_GAME_STATE
+
+
+def save_crush_game_state(force: bool = False) -> None:
+    if (force or CRUSH_GAME_STATE.dirty) and write_state(CRUSH_GAME_STATE_KEY, CRUSH_GAME_STATE.data):
+        CRUSH_GAME_STATE.dirty = False
+
+
+async def refuse_fun_excluded(ctx: commands.Context, member: Any) -> bool:
+    """True (and a reply sent) if ``member`` used &exclude; fun features must skip them."""
+    if ctx.guild is None or member is None:
+        return False
+    if CRUSH_GAME.is_excluded(ctx.guild.id, member.id):
+        await ctx.send(CRUSH_GAME.excluded_text())
+        return True
+    return False
+
+
+def _legacy_aicrush_paths() -> list[Path]:
+    # The legacy data only ever existed as files under data/, whatever backend is active.
+    legacy_files = storage.JsonFileBackend(DATA_DIR)
+    path = legacy_files.path_for(LEGACY_AICRUSH_STATE_KEY)
+    return [path, legacy_files.backup_path(path)]
+
+
+@bot.command(name="legacydata")
+@commands.is_owner()
+async def legacy_data_command(ctx: commands.Context, action: str = "status", confirm: str = "") -> None:
+    """Owner-only: inspect or delete the old aicrush data file (never read by the bot)."""
+    paths = _legacy_aicrush_paths()
+    action = (action or "status").strip().lower()
+    if action == "wipe":
+        if confirm.strip().lower() != "confirm":
+            await ctx.send(
+                f"This permanently deletes the old aicrush data file(s). Run `{PREFIX}legacydata wipe confirm` to proceed."
+            )
+            return
+        removed = crush_game.delete_legacy_files(paths)
+        await ctx.send(
+            f"Deleted {len(removed)} legacy aicrush file(s)." if removed else "No legacy aicrush files found."
+        )
+        return
+    present = crush_game.legacy_files_present(paths)
+    if present:
+        await ctx.send(
+            f"{len(present)} legacy aicrush file(s) are still on disk. The bot does not read them. "
+            f"Delete with `{PREFIX}legacydata wipe confirm`."
+        )
+    else:
+        await ctx.send("No legacy aicrush files are on disk.")
+
+
+@bot.command(name="exclude")
+@commands.guild_only()
+async def exclude_command(ctx: commands.Context) -> None:
+    CRUSH_GAME.exclude(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send(
+        "Done. You're excluded from fun features: you will never be analyzed or named in a game "
+        f"result, and your stored fun-feature data was deleted. Changed your mind? `{PREFIX}include`."
+    )
+
+
+@bot.command(name="include")
+@commands.guild_only()
+async def include_command(ctx: commands.Context) -> None:
+    CRUSH_GAME.include(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send("You're back in the fun features. 🎉")
+
+
+@bot.command(name="wipefun", aliases=["forgetfun"])
+@commands.guild_only()
+async def wipe_fun_command(ctx: commands.Context) -> None:
+    """Delete your stored fun-feature data (crush game answers, crush guesses)."""
+    CRUSH_GAME.wipe(ctx.guild.id, ctx.author.id)
+    save_crush_game_state(force=True)
+    await ctx.send(
+        f"Your stored fun-feature data was deleted. To also opt out of fun features, use `{PREFIX}exclude`."
+    )
+
+
+AGENTIC_STATE = agentic_automation.AgenticState()
+AGENTIC_RECENT_CASES: dict[tuple[int, int], deque[str]] = defaultdict(lambda: deque(maxlen=10))
+# Per-feature daily caps in the budget governor (GROQ_FEATURE_DAILY_CAPS overrides these).
+for _agentic_feature, _agentic_env, _agentic_default in (
+    (agentic_automation.FEATURE_SCHEDULED, "AGENTIC_SCHEDULED_DAILY_CAP", 50),
+    (agentic_automation.FEATURE_ESCALATION, "AGENTIC_ESCALATION_DAILY_CAP", 50),
+    (agentic_automation.FEATURE_NUDGE, "AGENTIC_NUDGE_DAILY_CAP", 100),
+):
+    GROQ_BUDGET.feature_caps.setdefault(_agentic_feature, env_int(_agentic_env, _agentic_default, 1))
+
+
+def load_agentic_state() -> None:
+    global AGENTIC_STATE
+    AGENTIC_STATE = agentic_automation.AgenticState(read_state(AGENTIC_STATE_KEY))
+    AGENTIC_SCHEDULER.state = AGENTIC_STATE
+    AGENTIC_ESCALATION.state = AGENTIC_STATE
+    AGENTIC_NUDGES.state = AGENTIC_STATE
+
+
+def flush_agentic_state() -> None:
+    if AGENTIC_STATE.dirty and write_state(AGENTIC_STATE_KEY, AGENTIC_STATE.data):
+        AGENTIC_STATE.dirty = False
+
+
+def get_guild_agentic_config(guild_id: int) -> agentic_automation.AgenticConfig:
+    return agentic_automation.config_for_guild(load_mod_config(), guild_id)
+
+
+def _agentic_raw_block(config: dict, guild_id: int) -> dict:
+    guild_cfg = config.setdefault(str(guild_id), {})
+    block = guild_cfg.get(agentic_automation.CONFIG_KEY)
+    if not isinstance(block, dict):
+        block = {}
+        guild_cfg[agentic_automation.CONFIG_KEY] = block
+    return block
+
+
+def _agentic_complete(policy_key: str):
+    async def complete(messages: list[dict[str, str]]) -> str:
+        # Same governor-routed path as &agent, under its own feature cap.
+        return await request_ai_completion(
+            messages,
+            max_tokens=AGENT_MAX_TOKENS,
+            temperature=0.2,
+            policy_key=policy_key,
+            include_fallback_notice=False,
+        )
+
+    return complete
+
+
+async def _agentic_post(channel: Any, text: str) -> None:
+    safe, _ = screen_agent_text(text)
+    for chunk in split_message(safe):
+        await channel.send(chunk, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+async def _agentic_post_card(channel: Any, action: agent_tools.PendingAction) -> None:
+    card, problem = screen_agent_text(agent_tools.render_card(action))
+    if problem:
+        AGENT_PENDING.expire(action.id)
+        await channel.send(f"Agent action #{action.id} was withheld by the safety filter.")
+        return
+    view = agent_tools.build_pending_action_view(AGENT_PENDING, action)
+    view.message = await channel.send(card, view=view, allowed_mentions=AGENT_NO_MENTIONS)
+
+
+async def _agentic_case_history(guild: discord.Guild, member: Any) -> list[str]:
+    # Read-only: stored warnings plus the recent AutoMod cases seen this session.
+    lines: list[str] = []
+    for entry in load_warnings().get(str(guild.id), {}).get(str(member.id), [])[-5:]:
+        if isinstance(entry, dict):
+            lines.append(f"Warning: {str(entry.get('reason', ''))[:150]} ({entry.get('timestamp', '?')})")
+    lines.extend(AGENTIC_RECENT_CASES.get((guild.id, member.id), []))
+    return lines
+
+
+def _agentic_mod_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    channel_id = get_guild_mod_log_channel_id(guild.id)
+    channel = guild.get_channel(channel_id) if channel_id else None
+    return channel if isinstance(channel, discord.TextChannel) else None
+
+
+def _agentic_on_escalation_accept(ctx: agent_tools.AgentContext, args: dict[str, Any]) -> None:
+    if str(args.get("recommendation")) == "watch":
+        member = args.get("member")
+        watch = AGENTIC_STATE.guild(ctx.guild.id)["watchlist"]
+        watch[str(getattr(member, "id", 0))] = time.time()
+        AGENTIC_STATE.mark()
+
+
+async def _agentic_send_nudge(channel: Any, member_id: int, text: str) -> bool:
+    try:
+        await channel.send(
+            f"<@{member_id}> {text}",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=member_id)]),
+        )
+        return True
+    except discord.HTTPException:
+        return False
+
+
+AGENTIC_SCHEDULER = agentic_automation.ScheduledTaskScheduler(
+    state=AGENTIC_STATE,
+    registry=AGENT_REGISTRY,
+    pending=AGENT_PENDING,
+    complete=_agentic_complete(agentic_automation.FEATURE_SCHEDULED),
+    post=_agentic_post,
+    post_card=_agentic_post_card,
+    limits=AGENT_LIMITS,
+)
+AGENTIC_ESCALATION = agentic_automation.EscalationMonitor(
+    state=AGENTIC_STATE,
+    pending=AGENT_PENDING,
+    post_card=_agentic_post_card,
+    case_history=_agentic_case_history,
+    complete=_agentic_complete(agentic_automation.FEATURE_ESCALATION),
+    resolve_mod_channel=_agentic_mod_channel,
+    on_accept=_agentic_on_escalation_accept,
+)
+AGENTIC_NUDGES = agentic_automation.NudgeEngine(
+    state=AGENTIC_STATE,
+    admit_feature=GROQ_BUDGET.try_admit_feature,
+    send=_agentic_send_nudge,
+)
+
+
+async def agentic_on_automod_violation(message: discord.Message, action: str, reason: str) -> None:
+    if message.guild is None or not isinstance(message.author, discord.Member):
+        return
+    config = get_guild_agentic_config(message.guild.id)
+    if not config.escalation.enabled:
+        return
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    AGENTIC_RECENT_CASES[(message.guild.id, message.author.id)].append(
+        f"AutoMod: {action} - {reason[:120]} ({stamp} UTC)"
+    )
+    try:
+        await AGENTIC_ESCALATION.on_violation(message.guild, message.author, config)
+    except Exception as error:
+        print(f"[AGENTIC ESCALATION ERROR] guild={message.guild.id} error={error}")
+
+
+async def run_agentic_tick() -> None:
+    for guild in bot.guilds:
+        config = get_guild_agentic_config(guild.id)
+        try:
+            if config.scheduled_enabled and is_ai_configured():
+                await AGENTIC_SCHEDULER.tick(guild, config)
+        except Exception as error:
+            print(f"[AGENTIC TICK ERROR] guild={guild.id} error={error}")
+    flush_agentic_state()
+
+
+@tasks.loop(minutes=1.0)
+async def agentic_tick_loop() -> None:
+    await run_agentic_tick()
+
+
+@agentic_tick_loop.before_loop
+async def _before_agentic_tick_loop() -> None:
+    await bot.wait_until_ready()
+
+
+def _agentic_status_lines(guild: discord.Guild) -> list[str]:
+    config = get_guild_agentic_config(guild.id)
+    esc = config.escalation
+    lines = [
+        f"Scheduled tasks: `{'on' if config.scheduled_enabled else 'off'}`",
+    ]
+    for task in config.tasks:
+        used = AGENTIC_SCHEDULER.calls_today(guild.id, task.name)
+        lines.append(
+            f"- `{task.name}` [{'enabled' if task.enabled else 'disabled'}] `{task.schedule}` UTC -> "
+            f"<#{task.channel_id}> (calls today {used}/{task.daily_cap})"
+        )
+    lines.append(
+        f"Escalation proposals: `{'on' if esc.enabled else 'off'}` (threshold {esc.threshold} in "
+        f"{esc.window_hours:g}h, channel {f'<#{esc.mod_channel_id}>' if esc.mod_channel_id else 'mod-log'})"
+    )
+    return lines
+
+
+AGENTIC_USAGE = (
+    f"`{PREFIX}agentic status`\n"
+    f"`{PREFIX}agentic scheduled on|off`\n"
+    f"`{PREFIX}agentic task add <name> | <cron or @daily/@weekly> | #channel | <prompt>`\n"
+    f"`{PREFIX}agentic task enable|disable|remove <name>`\n"
+    f"`{PREFIX}agentic task cap <name> <calls per day>`\n"
+    f"`{PREFIX}agentic escalation on|off [threshold] [#mod-channel]`\n"
+    "New tasks start disabled. Schedules are evaluated in UTC."
+)
+
+
+@bot.command(name="agentic")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def agentic_command(ctx: commands.Context, *, args: str | None = None) -> None:
+    text = (args or "").strip()
+    words = text.split()
+    sub = words[0].lower() if words else "status"
+    if sub == "status":
+        await ctx.send("\n".join(_agentic_status_lines(ctx.guild)), allowed_mentions=AGENT_NO_MENTIONS)
+        return
+
+    config = load_mod_config()
+    block = _agentic_raw_block(config, ctx.guild.id)
+    channel_ids = [c.id for c in ctx.message.channel_mentions]
+
+    def toggle(word: str) -> bool | None:
+        return {"on": True, "off": False}.get(word.lower())
+
+    if sub == "nudges":
+        await ctx.send("Engagement nudges were retired along with XP, streaks and quests.")
+        return
+
+    if sub in {"scheduled", "escalation"} and len(words) >= 2 and toggle(words[1]) is not None:
+        key = "scheduled_tasks" if sub == "scheduled" else sub
+        section = block.setdefault(key, {})
+        section["enabled"] = toggle(words[1])
+        numbers = [int(w) for w in words[2:] if w.isdigit()]
+        if sub == "escalation":
+            if numbers:
+                section["threshold"] = max(1, min(100, numbers[0]))
+            if channel_ids:
+                section["mod_channel_id"] = channel_ids[0]
+        save_mod_config(config)
+        await ctx.send(f"Agentic `{sub}` is now `{words[1].lower()}`.")
+        return
+
+    if sub == "task" and len(words) >= 2:
+        action = words[1].lower()
+        section = block.setdefault("scheduled_tasks", {})
+        tasks_raw = section.setdefault("tasks", [])
+        if action == "add":
+            parts = [p.strip() for p in text.split(None, 2)[2].split("|")] if len(words) > 2 else []
+            if len(parts) != 4 or not channel_ids:
+                await ctx.send(f"Usage: `{PREFIX}agentic task add <name> | <schedule> | #channel | <prompt>`")
+                return
+            name, schedule, _, prompt = parts
+            try:
+                agentic_automation.CronSchedule(schedule)
+            except ValueError as error:
+                await ctx.send(f"Invalid schedule: {error}")
+                return
+            if any(str(t.get("name", "")).lower() == name.lower() for t in tasks_raw if isinstance(t, dict)):
+                await ctx.send(f"A task named `{name}` already exists.")
+                return
+            if len(tasks_raw) >= agentic_automation.MAX_TASKS_PER_GUILD:
+                await ctx.send(f"At most {agentic_automation.MAX_TASKS_PER_GUILD} tasks per server.")
+                return
+            task = {"name": name[:50], "schedule": schedule, "channel_id": channel_ids[0],
+                    "prompt": prompt[: agentic_automation.MAX_PROMPT_CHARS], "enabled": False,
+                    "daily_cap": agentic_automation.DEFAULT_TASK_DAILY_CAP}
+            if agentic_automation.parse_task(task) is None:
+                await ctx.send("That task is incomplete; name, schedule, channel and prompt are required.")
+                return
+            tasks_raw.append(task)
+            save_mod_config(config)
+            await ctx.send(f"Task `{name}` added (disabled). Enable it with `{PREFIX}agentic task enable {name}`.")
+            return
+        if action in {"enable", "disable", "remove", "cap"} and len(words) >= 3:
+            name = words[2]
+            match = next((t for t in tasks_raw if isinstance(t, dict) and str(t.get("name", "")).lower() == name.lower()), None)
+            if match is None:
+                await ctx.send(f"No task named `{name}`.")
+                return
+            if action == "remove":
+                tasks_raw.remove(match)
+            elif action == "cap":
+                if len(words) < 4 or not words[3].isdigit():
+                    await ctx.send(f"Usage: `{PREFIX}agentic task cap <name> <calls per day>`")
+                    return
+                match["daily_cap"] = max(0, min(agentic_automation.MAX_TASK_DAILY_CAP, int(words[3])))
+            else:
+                match["enabled"] = action == "enable"
+            save_mod_config(config)
+            await ctx.send(f"Task `{name}`: {action} done.")
+            return
+
+    await ctx.send(AGENTIC_USAGE)
+
+
+@bot.command(name="confess", aliases=["confession"])
+async def confess_prefix_redirect(ctx: commands.Context, *, _ignored: str = "") -> None:
+    # Normally intercepted in on_message first; kept so the names stay reserved.
+    # Confession text is never accepted through public prefix commands.
+    await send_prefix_confession_warning(ctx.channel)
+
+
 @bot.event
 async def on_command_error(ctx: commands.Context, error: Exception) -> None:
     original_error = getattr(error, "original", error)
@@ -23418,55 +16667,142 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
 # ---- /crush: playful guess from chat history (see crush_guess.py) ----
 CRUSH_MODEL = os.getenv("CRUSH_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
 CRUSH_REASONING_EFFORT = os.getenv("CRUSH_REASONING_EFFORT", "high").strip() or "high"
-CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "400") or 400))
-CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "12") or 12))
+CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "1000") or 1000))
+CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "20") or 20))
+CRUSH_SCAN_CONCURRENCY = 4
 crush_state = crush_guess.CrushState(CRUSH_STATE_FILE)
 crush_gate = crush_guess.RateGate(
     daily_cap=max(1, int(os.getenv("CRUSH_DAILY_CAP", str(crush_guess.DEFAULT_DAILY_CAP)) or crush_guess.DEFAULT_DAILY_CAP))
 )
+crush_cache = crush_guess.ResultCache()
+
+
+def crush_gender_of(guild: discord.Guild, user_id: int) -> str | None:
+    """What the member set with /setgender, else their gender roles, else None."""
+    own = crush_state.gender(guild.id, user_id)
+    if own:
+        return own
+    member = guild.get_member(user_id)
+    if member is None:
+        return None
+    return crush_guess.gender_from_role_names([r.name for r in getattr(member, "roles", [])])
+
+
+def crush_scan_channels(guild: discord.Guild) -> list[Any]:
+    """Text channels and active threads Bell can read, most recently active first.
+
+    Sidebar order would put #rules and #announcements first; recent activity is a
+    much better proxy for where people actually talk.
+    """
+    me = guild.me
+    if me is None:
+        return []
+    readable = [
+        c for c in [*guild.text_channels, *guild.threads]
+        if c.permissions_for(me).view_channel and c.permissions_for(me).read_message_history
+    ]
+    readable.sort(key=lambda c: c.last_message_id or 0, reverse=True)
+    return readable[:CRUSH_MAX_CHANNELS]
 
 
 async def collect_crush_messages(guild: discord.Guild, target_id: int) -> list[crush_guess.Msg]:
     """Read recent history into memory only. Nothing here is written anywhere."""
-    msgs: list[crush_guess.Msg] = []
-    me = guild.me
-    channels = [
-        c for c in guild.text_channels
-        if me is not None and c.permissions_for(me).read_message_history and c.permissions_for(me).view_channel
-    ][:CRUSH_MAX_CHANNELS]
-    for channel in channels:
-        try:
-            async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
-                ref = m.reference.resolved if m.reference else None
-                reply_author = ref.author.id if isinstance(ref, discord.Message) else None
-                msgs.append(crush_guess.Msg(
-                    id=m.id, channel_id=channel.id, author_id=m.author.id,
-                    content=m.content or "", created_at=m.created_at.timestamp(),
-                    reply_to_author_id=reply_author,
-                    mention_ids=tuple(u.id for u in m.mentions),
-                    is_bot=bool(m.author.bot),
-                ))
-        except (discord.Forbidden, discord.HTTPException):
-            continue
-    return msgs
+    gate = asyncio.Semaphore(CRUSH_SCAN_CONCURRENCY)
+
+    async def scan(channel: Any) -> list[crush_guess.Msg]:
+        found: list[crush_guess.Msg] = []
+        async with gate:
+            try:
+                async for m in channel.history(limit=CRUSH_SCAN_PER_CHANNEL):
+                    ref = m.reference.resolved if m.reference else None
+                    reply_author = ref.author.id if isinstance(ref, discord.Message) else None
+                    found.append(crush_guess.Msg(
+                        id=m.id, channel_id=channel.id, author_id=m.author.id,
+                        content=m.content or "", created_at=m.created_at.timestamp(),
+                        reply_to_author_id=reply_author,
+                        mention_ids=tuple(u.id for u in m.mentions),
+                        is_bot=bool(m.author.bot),
+                    ))
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        return found
+
+    batches = await asyncio.gather(*(scan(c) for c in crush_scan_channels(guild)))
+    return [msg for batch in batches for msg in batch]
+
+
+def crush_embed(result: crush_guess.CrushResult, *, cached: bool) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"\U0001f498 Crush guess for {result.target_name}",
+        color=discord.Color.from_rgb(235, 69, 158),
+    )
+    if not result.partners:
+        embed.description = "Nothing to go on: no clear conversations with anyone in the history I can read."
+    else:
+        rows = []
+        for name, score, fraction, direction in result.partners:
+            icon = {"mutual": "\U0001f49e", "chats nearby": "\U0001f4ac"}.get(direction, "\U0001f440")
+            label = f"{icon} {direction}" if direction else ""
+            rows.append(f"**{discord.utils.escape_markdown(name)}** `{crush_guess.meter(score / 100)}` {score}%  {label}".rstrip())
+        embed.add_field(name="Chemistry meter", value="\n".join(rows)[:1024], inline=False)
+        if result.chemistry:
+            embed.add_field(name="Chemistry read", value=result.chemistry[:1024], inline=False)
+        if result.vibe_tags:
+            embed.add_field(name="Vibe", value=" · ".join(result.vibe_tags)[:1024], inline=False)
+        if result.guess_name:
+            how = "the AI's pick from how they talk" if result.guess_source == "ai" else "strongest bond in their chats"
+            guess = (
+                f"\U0001f498 **{discord.utils.escape_markdown(result.guess_name)}**\n"
+                f"Crush score `{crush_guess.meter(result.crush_score / 100)}` **{result.crush_score}/100**\n"
+                f"{result.gender_line} · {how}"
+            )
+        else:
+            guess = "No clear guess. The chemistry is a mystery (or very well hidden)."
+        if result.note:
+            guess += f"\n_{result.note}_"
+        embed.add_field(name="The crush (a guess)", value=guess[:1024], inline=False)
+    footer = f"{crush_guess.DISCLAIMER.replace('`', '')} · {result.lines_used} chat lines"
+    if cached:
+        footer += " · same result as earlier (cached up to 30 min)"
+    embed.set_footer(text=footer[:2048])
+    return embed
+
+
+async def send_crush_result(ctx: commands.Context, result: crush_guess.CrushResult, *, cached: bool) -> None:
+    try:
+        await ctx.send(embed=crush_embed(result, cached=cached), allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        await send_chunked(ctx, result.text())
 
 
 @bot.hybrid_command(name="crush")
 @commands.guild_only()
-async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
-    """Playful AI guess of who a member talks to most. Opt out with /nocrush."""
+async def crush_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
+    """Find a member's (or your) crush from their chats. Opt out with /nocrush."""
     guild = ctx.guild
+    member = member or ctx.author
     if member.bot:
-        await ctx.send("This command is for server members only.")
+        await ctx.send("Bots don't catch feelings. Try a human. \U0001f916")
+        return
+    if not crush_state.enabled(guild.id):
+        await ctx.send("The crush finder is switched off in this server. An admin can run `&crushguess on`.")
         return
     if not crush_state.notice_posted(guild.id):
-        await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
-        return
+        # First use in this server: tell everyone what it does and how to opt out.
+        try:
+            await ctx.channel.send(crush_guess.NOTICE, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+        crush_state.mark_notice_posted(guild.id)
     if crush_state.opted_out(guild.id, member.id):
         await ctx.send("That member opted out of /crush.")
         return
     if crush_state.opted_out(guild.id, ctx.author.id):
         await ctx.send("You opted out of /crush, so you can't run it either. Use `/crushme` to rejoin.")
+        return
+    cached = crush_cache.get(guild.id, member.id)
+    if cached is not None:
+        await send_crush_result(ctx, cached, cached=True)
         return
     reason = crush_gate.check(guild.id, ctx.author.id)
     if reason:
@@ -23476,23 +16812,29 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
     async with ctx.typing():
         excluded = crush_state.opted_out_set(guild.id)
         msgs = await collect_crush_messages(guild, member.id)
-        counts = crush_guess.count_interactions(msgs, member.id, excluded)
+        bonds = crush_guess.analyze_bonds(msgs, member.id, excluded, now=time.time())
+        target_gender = crush_gender_of(guild, member.id)
+        counts, gender_note = crush_guess.apply_gender_preference(
+            crush_guess.rank_bonds(bonds), target_gender, lambda uid: crush_gender_of(guild, uid)
+        )
         text, names, lines = crush_guess.build_history_file(
             msgs, member.id, excluded, counts, crush_guess.history_char_budget()
         )
         if lines < 5:
-            await ctx.send("Not enough readable chat from that member to guess anything.")
+            crush_gate.refund(guild.id)
+            await ctx.send("Not enough readable chat from that member to guess anything (this didn't use up today's budget).")
             return
         model_json: dict = {}
         try:
             raw = await request_groq_completion(
-                crush_guess.build_messages(text, counts, names),
+                crush_guess.build_messages(text, counts, names, bonds),
                 max_tokens=crush_guess.OUTPUT_TOKEN_CAP,
                 temperature=0.7,
                 model_override=CRUSH_MODEL,
                 fallback_models=[],
                 reasoning_effort=CRUSH_REASONING_EFFORT,
                 include_fallback_notice=False,
+                feature="crush",
             )
             model_json = crush_guess.parse_model_json(raw)
         except Exception as exc:  # noqa: BLE001 - report and keep the local counts
@@ -23506,16 +16848,18 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
             return m.display_name if m else "someone"
 
         display = {uid: display_for(uid) for uid in counts}
-        reply = crush_guess.render_result(
+        result = crush_guess.build_result(
             target_name=member.display_name,
             counts=counts, names=names, display=display, model_json=model_json,
-            target_gender=detect_member_gender_from_roles(member),
-            gender_of=lambda uid: (
-                detect_member_gender_from_roles(guild.get_member(uid)) if guild.get_member(uid) else None
-            ),
+            target_gender=target_gender,
+            gender_of=lambda uid: crush_gender_of(guild, uid),
             lines_used=lines,
+            bonds=bonds,
+            note=gender_note,
         )
-    await send_chunked(ctx, reply)
+    if model_json:  # only cache a full answer; a failed model call can be retried
+        crush_cache.put(guild.id, member.id, result)
+    await send_crush_result(ctx, result, cached=False)
 
 
 @bot.hybrid_command(name="nocrush")
@@ -23523,6 +16867,7 @@ async def crush_command(ctx: commands.Context, member: discord.Member) -> None:
 async def nocrush_command(ctx: commands.Context) -> None:
     """Opt out of /crush: you are never read, counted or named."""
     ok = crush_state.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    crush_cache.clear_guild(ctx.guild.id)  # cached results may name them
     await ctx.send("Done. Bell will skip you in /crush." if ok else "Opted out for now, but saving failed, so it may not survive a restart.")
 
 
@@ -23534,21 +16879,371 @@ async def crushme_command(ctx: commands.Context) -> None:
     await ctx.send("You're back in /crush." if ok else "Done for now, but saving failed.")
 
 
+@bot.hybrid_command(name="motivate")
+@commands.guild_only()
+async def motivate_command(ctx: commands.Context, member: discord.Member | None = None, *, about: str = "") -> None:
+    """Get a pep talk from Bell, for you or someone else (optionally about something)."""
+    target = member or ctx.author
+    if ctx.interaction:
+        await ctx.defer()
+    await send_motivation(ctx, ctx.author, target, about.strip())
+
+
+@bot.hybrid_command(name="setgender")
+@commands.guild_only()
+async def setgender_command(ctx: commands.Context, gender: str = "") -> None:
+    """Tell Bell your gender for the crush finder: male, female, or clear."""
+    choice = (gender or "").strip().lower()
+    if choice in {"clear", "reset", "none", "remove"}:
+        crush_state.set_gender(ctx.guild.id, ctx.author.id, None)
+        crush_cache.clear_guild(ctx.guild.id)
+        text = "Cleared. I'll go by your gender roles, if you have any."
+    else:
+        parsed = crush_guess.parse_gender_word(choice)
+        if parsed is None:
+            current = crush_gender_of(ctx.guild, ctx.author.id) or "not set"
+            text = f"Your gender for crush: **{current}**. Use `/setgender male`, `/setgender female` or `/setgender clear`."
+        else:
+            ok = crush_state.set_gender(ctx.guild.id, ctx.author.id, parsed)
+            crush_cache.clear_guild(ctx.guild.id)
+            text = f"Got it, you're set as **{parsed}**." + ("" if ok else " (Saving failed, so it may not survive a restart.)")
+    if ctx.interaction:
+        await ctx.send(text, ephemeral=True)
+    else:
+        await ctx.send(text)
+
+
 @bot.command(name="crushguess")
 @commands.guild_only()
 @commands.has_permissions(manage_guild=True)
-async def crushguess_admin(ctx: commands.Context, action: str = "", channel: discord.TextChannel | None = None) -> None:
-    """&crushguess on [#channel]: enable /crush and post the one-time notice."""
-    if action.lower() != "on":
-        await ctx.send("Usage: `&crushguess on [#channel]`")
-        return
-    if crush_state.notice_posted(ctx.guild.id):
-        await ctx.send("/crush is already enabled here.")
-        return
+async def crushguess_admin(ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None) -> None:
+    """&crushguess on [#channel] | off | status: switch /crush on or off in this server."""
+    action = (action or "status").strip().lower()
+    guild_id = ctx.guild.id
+    if action in {"on", "enable"}:
+        if crush_state.enabled(guild_id):
+            await ctx.send("/crush is already on here.")
+            return
+        crush_state.set_enabled(guild_id, True)
+        if crush_state.notice_posted(guild_id):
+            await ctx.send("/crush is back on. (The notice was already posted once, so it isn't repeated.)")
+            return
+        target = channel or ctx.channel
+        await target.send(crush_guess.NOTICE)
+        crush_state.mark_notice_posted(guild_id)
+        await ctx.send(f"/crush is on. Notice posted in {target.mention}.")
+    elif action in {"off", "disable"}:
+        crush_state.set_enabled(guild_id, False)
+        crush_cache.clear_guild(guild_id)
+        await ctx.send("/crush is off. Nothing is read until someone runs `&crushguess on` again.")
+    else:
+        state = "on" if crush_state.enabled(guild_id) else "off"
+        opted = len(crush_state.opted_out_set(guild_id))
+        await ctx.send(
+            f"/crush is **{state}** here ({opted} member(s) opted out). "
+            f"Use `{PREFIX}crushguess on [#channel]` or `{PREFIX}crushguess off`."
+        )
+
+
+# ---- Presence: Bell joins chats on its own, sparingly (see presence.py) ----
+PRESENCE_MODEL = os.getenv("PRESENCE_MODEL", "").strip() or None
+PRESENCE_MAX_LEVEL = os.getenv("PRESENCE_MAX_LEVEL", "light").strip() or "light"
+PRESENCE_STATE = presence.PresenceState(PRESENCE_STATE_FILE)
+PRESENCE_GATE = presence.PresenceGate(
+    cooldown=float(os.getenv("PRESENCE_COOLDOWN_SECONDS", str(presence.COOLDOWN_SECONDS)) or presence.COOLDOWN_SECONDS),
+    hourly_cap=int(os.getenv("PRESENCE_HOURLY_CAP", str(presence.HOURLY_CAP)) or presence.HOURLY_CAP),
+    daily_cap=int(os.getenv("PRESENCE_DAILY_CAP", str(presence.DAILY_CAP)) or presence.DAILY_CAP),
+    chance=float(os.getenv("PRESENCE_REPLY_CHANCE", str(presence.REPLY_CHANCE)) or presence.REPLY_CHANCE),
+)
+
+
+async def maybe_presence_reply(message: discord.Message) -> bool:
+    """Maybe reply unprompted. True only if a message was sent."""
+    guild = message.guild
+    channel = message.channel
+    if guild is None or not PRESENCE_STATE.channel_enabled(guild.id, channel.id):
+        return False
+    if message.author.bot:
+        return False
+    PRESENCE_GATE.note_human_message(channel.id)
+    if PRESENCE_STATE.opted_out(guild.id, message.author.id):
+        return False
+    if not presence.worth_considering(message.content):
+        return False
+    if PRESENCE_GATE.allowed(guild.id, channel.id) is not None or not PRESENCE_GATE.roll():
+        return False
+    PRESENCE_GATE.record_check(channel.id)
+    lines: list[presence.ChatLine] = []
+    async for m in channel.history(limit=presence.CONTEXT_LINES):
+        if not m.author.bot and PRESENCE_STATE.opted_out(guild.id, m.author.id):
+            continue
+        ref = m.reference.resolved if m.reference else None
+        lines.append(presence.ChatLine(
+            author_id=m.author.id,
+            author_name=getattr(m.author, "display_name", m.author.name),
+            content=m.content or "",
+            created_at=m.created_at.timestamp(),
+            is_bot=bool(m.author.bot),
+            reply_to_author_id=ref.author.id if isinstance(ref, discord.Message) else None,
+            mention_ids=tuple(u.id for u in m.mentions),
+        ))
+    lines.reverse()
+    if not lines or lines[-1].author_id != message.author.id:
+        return False
+    if presence.is_directed_exchange(lines, bot.user.id if bot.user else 0):
+        return False
+    level = presence.effective_level(ROAST_SETTINGS.level(guild.id), PRESENCE_MAX_LEVEL)
+    system = bell_persona.build_system_prompt(
+        presence.SYSTEM_PROMPT,
+        level,
+        author_opted_out=ROAST_SETTINGS.opted_out(guild.id, message.author.id),
+        user_text=message.content,
+    )
+    notes = MEMORY_STORE.prompt_block(guild.id, message.author.id)
+    if notes and not ROAST_SETTINGS.opted_out(guild.id, message.author.id):
+        system = f"{system}\n\n{notes}"
+    raw = await request_groq_completion(
+        presence.build_messages(lines, system),
+        max_tokens=180,
+        temperature=0.8,
+        model_override=PRESENCE_MODEL,
+        include_fallback_notice=False,
+        feature="presence",
+    )
+    wants, text = presence.parse_decision(raw)
+    text = presence.vet_reply(text) if wants else None
+    if not text:
+        return False
+    PRESENCE_GATE.record(guild.id, channel.id)
+    await message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    return True
+
+
+@bot.command(name="presence")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def presence_admin_command(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&presence on|off|status [#channel]: let Bell join chats on its own in a channel."""
+    action = (action or "status").strip().lower()
     target = channel or ctx.channel
-    await target.send(crush_guess.NOTICE)
-    crush_state.mark_notice_posted(ctx.guild.id)
-    await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
+    if action == "on":
+        ok = PRESENCE_STATE.set_channel(ctx.guild.id, target.id, True)
+        await ctx.send(
+            f"Presence is on in {target.mention}. I may jump in now and then (about {presence.HOURLY_CAP} times an hour at most). "
+            f"`/nopresence` opts you out, `{PREFIX}presence off` turns it off."
+            + ("" if ok else " (Saving failed, so it may not survive a restart.)")
+        )
+    elif action == "off":
+        PRESENCE_STATE.set_channel(ctx.guild.id, target.id, False)
+        await ctx.send(f"Presence is off in {target.mention}.")
+    else:
+        names = ", ".join(f"<#{c}>" for c in PRESENCE_STATE.channels(ctx.guild.id)) or "none"
+        await ctx.send(f"Presence channels: {names}. Use `{PREFIX}presence on|off [#channel]`.")
+
+
+@bot.hybrid_command(name="nopresence")
+@commands.guild_only()
+async def nopresence_command(ctx: commands.Context) -> None:
+    """Opt out: Bell never joins in on your messages unprompted."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, True)
+    await ctx.send("Done. I'll stay out of your messages unless you talk to me.")
+
+
+@bot.hybrid_command(name="presenceme")
+@commands.guild_only()
+async def presenceme_command(ctx: commands.Context) -> None:
+    """Undo /nopresence."""
+    PRESENCE_STATE.set_opt_out(ctx.guild.id, ctx.author.id, False)
+    await ctx.send("Fine, I may jump into your messages again.")
+
+
+MEMORY_STORE = bell_memory.MemoryStore(MEMORY_STATE_FILE)
+BIRTHDAY_STORE = bell_birthdays.BirthdayStore(BIRTHDAY_STATE_FILE)
+BIRTHDAY_UTC_OFFSET_MINUTES = int(os.getenv("BIRTHDAY_UTC_OFFSET_MINUTES", "330") or 330)
+VERDICT_COOLDOWN_SECONDS = 60.0
+VERDICT_LAST_USE: dict[int, float] = {}
+
+
+def birthday_today():
+    shifted = datetime.now(timezone.utc) + timedelta(minutes=BIRTHDAY_UTC_OFFSET_MINUTES)
+    return shifted.date()
+
+
+async def run_birthday_tick() -> None:
+    today = birthday_today()
+    for guild in bot.guilds:
+        channel_id = BIRTHDAY_STORE.channel(guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            continue
+        for index, user_id in enumerate(BIRTHDAY_STORE.due(guild.id, today)):
+            if guild.get_member(user_id) is None:
+                continue
+            try:
+                await channel.send(
+                    bell_birthdays.wish_for(user_id, user_id + today.year),
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+            except discord.HTTPException as error:
+                print(f"[BIRTHDAY SEND ERROR] guild={guild.id} error={error}")
+                continue
+            BIRTHDAY_STORE.mark_announced(guild.id, user_id, today.year)
+
+
+@bot.hybrid_command(name="remember")
+@commands.guild_only()
+async def remember_command(ctx: commands.Context, *, text: str = "") -> None:
+    """Tell Bell something about you to remember, like a team you support."""
+    _ok, message = MEMORY_STORE.add(ctx.guild.id, ctx.author.id, text)
+    await ctx.send(message, ephemeral=True) if ctx.interaction else await ctx.send(message)
+
+
+@bot.hybrid_command(name="whatdoyouknow")
+@commands.guild_only()
+async def whatdoyouknow_command(ctx: commands.Context) -> None:
+    """See everything Bell remembers about you (only you can see it)."""
+    text = MEMORY_STORE.render(ctx.guild.id, ctx.author.id)
+    if ctx.interaction:
+        await ctx.send(text, ephemeral=True)
+    else:
+        try:
+            await ctx.author.send(text)
+            await ctx.send("Sent you a DM.")
+        except discord.HTTPException:
+            await ctx.send("I can't DM you. Use the slash command `/whatdoyouknow` instead.")
+
+
+@bot.hybrid_command(name="forget")
+@commands.guild_only()
+async def forget_command(ctx: commands.Context, number: int) -> None:
+    """Remove one remembered note by its number."""
+    done = MEMORY_STORE.forget_one(ctx.guild.id, ctx.author.id, number)
+    text = "Gone." if done else "No note with that number."
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_command(name="forgetme")
+@commands.guild_only()
+async def forgetme_command(ctx: commands.Context) -> None:
+    """Make Bell forget everything you told it."""
+    count = MEMORY_STORE.forget_all(ctx.guild.id, ctx.author.id)
+    text = f"Wiped {count} note(s). Who are you again?"
+    await ctx.send(text, ephemeral=True) if ctx.interaction else await ctx.send(text)
+
+
+@bot.hybrid_group(name="birthday", invoke_without_command=True)
+@commands.guild_only()
+async def birthday_group(ctx: commands.Context) -> None:
+    """Birthdays: /birthday set <day month>, /birthday clear, /birthday list."""
+    mine = BIRTHDAY_STORE.get(ctx.guild.id, ctx.author.id)
+    when = f"{mine[0]} {bell_birthdays.calendar.month_name[mine[1]]}" if mine else "not set"
+    await ctx.send(f"Your birthday: {when}. Use `birthday set 14 mar`, `birthday clear` or `birthday list`.")
+
+
+@birthday_group.command(name="set")
+@commands.guild_only()
+async def birthday_set_command(ctx: commands.Context, *, when: str) -> None:
+    """Set your birthday, day first (e.g. 14 mar). No year needed."""
+    parsed = bell_birthdays.parse_day_month(when)
+    if parsed is None:
+        await ctx.send("I couldn't read that. Try `14 mar` or `14/03` (day first).")
+        return
+    BIRTHDAY_STORE.set_birthday(ctx.guild.id, ctx.author.id, *parsed)
+    await ctx.send(f"Saved: {parsed[0]} {bell_birthdays.calendar.month_name[parsed[1]]}.")
+
+
+@birthday_group.command(name="clear")
+@commands.guild_only()
+async def birthday_clear_command(ctx: commands.Context) -> None:
+    """Remove your birthday."""
+    await ctx.send("Removed." if BIRTHDAY_STORE.clear(ctx.guild.id, ctx.author.id) else "You had none saved.")
+
+
+@birthday_group.command(name="list")
+@commands.guild_only()
+async def birthday_list_command(ctx: commands.Context) -> None:
+    """Next few birthdays in this server."""
+    rows = BIRTHDAY_STORE.upcoming(ctx.guild.id, birthday_today())
+    if not rows:
+        await ctx.send("No birthdays saved yet.")
+        return
+    lines = [f"<@{u}>: {d} {bell_birthdays.calendar.month_name[m]}" for u, d, m in rows]
+    await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="birthdaychannel")
+@commands.guild_only()
+@commands.has_permissions(manage_guild=True)
+async def birthday_channel_admin(
+    ctx: commands.Context, action: str = "status", channel: discord.TextChannel | None = None
+) -> None:
+    """&birthdaychannel set [#channel] | off | status: where Bell announces birthdays."""
+    action = (action or "status").strip().lower()
+    if action == "set":
+        target = channel or ctx.channel
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, target.id)
+        await ctx.send(f"Birthday wishes will go to {target.mention}.")
+    elif action == "off":
+        BIRTHDAY_STORE.set_channel(ctx.guild.id, None)
+        await ctx.send("Birthday wishes are off.")
+    else:
+        current = BIRTHDAY_STORE.channel(ctx.guild.id)
+        await ctx.send(f"Birthday channel: {f'<#{current}>' if current else 'none'}. Use `{PREFIX}birthdaychannel set|off`.")
+
+
+async def _collect_chat_lines(ctx: commands.Context, limit: int) -> list[bell_verdict.Line]:
+    lines: list[bell_verdict.Line] = []
+    async for m in ctx.channel.history(limit=limit, before=ctx.message if not ctx.interaction else None):
+        if m.author.bot or not m.content:
+            continue
+        if ROAST_SETTINGS.opted_out(ctx.guild.id, m.author.id) or PRESENCE_STATE.opted_out(ctx.guild.id, m.author.id):
+            continue
+        lines.append(bell_verdict.Line(getattr(m.author, "display_name", m.author.name), m.content))
+    lines.reverse()
+    return lines
+
+
+async def _run_verdict_like(ctx: commands.Context, mode: str, topic: str, limit: int) -> None:
+    now = time.monotonic()
+    if now - VERDICT_LAST_USE.get(ctx.channel.id, 0.0) < VERDICT_COOLDOWN_SECONDS:
+        await ctx.send("Give me a minute, I'm not a vending machine.")
+        return
+    VERDICT_LAST_USE[ctx.channel.id] = now
+    async with ctx.typing():
+        lines = await _collect_chat_lines(ctx, limit)
+        if len(lines) < 3:
+            await ctx.send("Not enough chat to go on.")
+            return
+        try:
+            raw = await request_groq_completion(
+                bell_verdict.build_messages(lines, mode, topic),
+                max_tokens=300,
+                temperature=0.7,
+                include_fallback_notice=False,
+                feature=mode,
+            )
+        except Exception as error:
+            print(f"[{mode.upper()} ERROR] {error}")
+            await ctx.send("My brain is rate limited. Try again later.")
+            return
+    text = bell_verdict.vet(raw)
+    await ctx.send(text or "I had a ruling but it was too spicy to send.", allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.hybrid_command(name="verdict")
+@commands.guild_only()
+async def verdict_command(ctx: commands.Context, *, topic: str = "") -> None:
+    """Bell rules on the recent argument in this channel (optionally on a topic)."""
+    await _run_verdict_like(ctx, "verdict", topic, 40)
+
+
+@bot.hybrid_command(name="recap", aliases=["tldr"])
+@commands.guild_only()
+async def recap_command(ctx: commands.Context) -> None:
+    """Catch-up of the last few messages in this channel."""
+    await _run_verdict_like(ctx, "recap", "", 80)
 
 
 def main() -> None:
@@ -23557,17 +17252,14 @@ def main() -> None:
     ensure_data_files()
     reload_bad_words()
     load_ai_mod_state()
-    load_engagement_state()
-    load_aicrush_state()
+    load_crush_game_state()
     load_altfinder_state()
     load_socialintel_state()
-    load_business_state()
+    load_agentic_state()
     bot.run(TOKEN)
 
 
 if __name__ == "__main__":
     main()
-
-
 
 
