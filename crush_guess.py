@@ -43,18 +43,18 @@ RESULT_CACHE_SECONDS = 1800
 METER_WIDTH = 10
 
 NOTICE = (
-    "**/crush is enabled here.** `/crush @member` reads that member's past chat "
-    "messages with an AI model (Groq, openai/gpt-oss-120b) and makes a playful "
-    "guess about who they talk to most and what the chemistry looks like. "
-    "Nothing is stored after the answer, and it is a guess from chat patterns, "
-    "not a fact. Don't want to be part of it? Use `/nocrush` and Bell will skip "
-    "you completely (`/crushme` undoes it)."
+    "\U0001f498 **Heads up: Bell's crush finder is on in this server.** `bell crush @member` "
+    "(or `/crush`) reads that member's recent chats with an AI model, scores who they vibe "
+    "with most (opposite gender, from `/setgender` or gender roles) and makes a playful guess. "
+    "Chats are never stored, and it's a guess from chat patterns, not a fact. "
+    "Don't want to be part of it? `/nocrush` and Bell skips you completely (`/crushme` undoes it)."
 )
 DISCLAIMER = (
     "Just a playful guess from chat patterns, not anyone's real feelings. "
     "`/nocrush` opts you out."
 )
-UNKNOWN_GENDER = "gender unknown (no gender role set), skipped"
+UNKNOWN_GENDER = "gender not set for one of them (use `/setgender`)"
+OPPOSITE_GENDER = "opposite gender \u2714"
 
 SYSTEM_PROMPT = (
     "You write a short, playful read-out about how one Discord member (the Target) "
@@ -407,12 +407,15 @@ class CrushResult:
 
     target_name: str
     lines_used: int
-    partners: list[tuple[str, int, float, str]]  # (display name, score, meter fraction, direction)
+    partners: list[tuple[str, int, float, str]]  # (display name, crush score 0-100, meter fraction, direction)
     chemistry: str = ""
     vibe_tags: list[str] = field(default_factory=list)
     guess_name: str | None = None
     confidence: float = 0.0
     gender_line: str = ""
+    crush_score: int = 0
+    guess_source: str = ""  # "ai" (the model's pick) or "chats" (top local score)
+    note: str = ""
 
     def text(self) -> str:
         """Plain-text version (fallback when embeds can't be sent)."""
@@ -421,20 +424,47 @@ class CrushResult:
             out.append("Nothing to go on: no clear conversations with anyone in the history I can read.")
             out.append(f"\n_{DISCLAIMER}_")
             return "\n".join(out)
-        out.append("Talks to most: " + ", ".join(f"{name} ({score})" for name, score, _, _ in self.partners))
+        out.append("Vibes most with: " + ", ".join(f"{name} ({score}%)" for name, score, _, _ in self.partners))
         if self.chemistry:
             out.append(f"Chemistry read: {self.chemistry}")
         if self.vibe_tags:
             out.append("Vibe: " + ", ".join(self.vibe_tags))
         if self.guess_name:
             out.append(
-                f"Likely crush (a guess, {int(self.confidence * 100)}% sure): "
-                f"**{self.guess_name}**. {self.gender_line}."
+                f"Crush: **{self.guess_name}**, crush score {self.crush_score}/100. {self.gender_line}."
             )
         else:
-            out.append("Likely crush: no clear guess.")
+            out.append("Crush: no clear guess.")
+        if self.note:
+            out.append(self.note)
         out.append(f"\n_{DISCLAIMER}_")
         return "\n".join(out)
+
+
+def crush_score(strength: float, mutual: float, confidence: float = 0.0) -> int:
+    """0-100: how strong the bond is vs the top one, how two-way it is, and the AI's confidence."""
+    raw = 100 * (0.55 * strength + 0.30 * mutual + 0.15 * confidence)
+    return int(max(1, min(99, round(raw))))
+
+
+def apply_gender_preference(
+    counts: Counter, target_gender: str | None, gender_of: Callable[[int], str | None]
+) -> tuple[Counter, str]:
+    """Drop partners known to be the same gender as the target.
+
+    People with no gender set stay in. Returns (filtered counts, note for the reply).
+    If that would leave nobody, everyone is kept and the note says so.
+    """
+    if not target_gender:
+        return counts, ""
+    kept = Counter({uid: n for uid, n in counts.items() if gender_of(uid) in (None, _opposite(target_gender))})
+    if not kept and counts:
+        return counts, "No opposite-gender match in the chats I read, so this ranks everyone."
+    return kept, ""
+
+
+def _opposite(gender: str) -> str:
+    return "male" if gender == "female" else "female"
 
 
 def build_result(
@@ -448,21 +478,30 @@ def build_result(
     gender_of: Callable[[int], str | None],
     lines_used: int,
     bonds: dict[int, Bond] | None = None,
+    note: str = "",
 ) -> CrushResult:
-    """Only people from the local top list can be the guess; the model can't invent one."""
+    """Always names the top candidate when there is one.
+
+    The model may pick a different person, but only from the local top list
+    (it can't invent anyone), and only when it is confident enough.
+    """
     bonds = bonds or {}
     top = [uid for uid, _ in counts.most_common(MAX_PARTNERS_SHOWN)]
     best = max((counts[uid] for uid in top), default=1) or 1
+
+    def mutual_of(uid: int) -> float:
+        return bonds[uid].mutual if uid in bonds else 0.5
+
     partners = [
         (
             display.get(uid, "someone"),
-            counts[uid],
+            crush_score(counts[uid] / best, mutual_of(uid)),
             counts[uid] / best,
             direction_label(bonds[uid].direction(), target_name) if uid in bonds else "",
         )
         for uid in top
     ]
-    result = CrushResult(target_name=target_name, lines_used=lines_used, partners=partners)
+    result = CrushResult(target_name=target_name, lines_used=lines_used, partners=partners, note=note)
     if not top:
         return result
     chemistry = re.sub(r"\s+", " ", str(model_json.get("chemistry") or "")).strip()
@@ -476,14 +515,21 @@ def build_result(
     confidence = parse_confidence(model_json.get("confidence"))
     guess_uid = next((uid for uid in top if names.get(uid, "").lower() == guess_label.lower()), None)
     if guess_uid is not None and confidence >= CONFIDENCE_FLOOR:
-        partner_gender = gender_of(guess_uid)
-        if target_gender and partner_gender:
-            gender_line = "opposite gender (by server roles)" if target_gender != partner_gender else "same gender (by server roles)"
-        else:
-            gender_line = UNKNOWN_GENDER
-        result.guess_name = display.get(guess_uid, "someone")
-        result.confidence = confidence
-        result.gender_line = gender_line
+        result.guess_source = "ai"
+    else:
+        guess_uid, confidence = top[0], (confidence if guess_uid == top[0] else 0.5)
+        result.guess_source = "chats"
+    partner_gender = gender_of(guess_uid)
+    if target_gender and partner_gender and target_gender != partner_gender:
+        gender_line = OPPOSITE_GENDER
+    elif target_gender and partner_gender:
+        gender_line = "same gender"
+    else:
+        gender_line = UNKNOWN_GENDER
+    result.guess_name = display.get(guess_uid, "someone")
+    result.confidence = confidence
+    result.gender_line = gender_line
+    result.crush_score = crush_score(counts[guess_uid] / best, mutual_of(guess_uid), confidence)
     return result
 
 
@@ -526,6 +572,26 @@ def gender_from_role_names(role_names: list[str]) -> str | None:
     if female == male:
         return None
     return "female" if female else "male"
+
+
+SELF_GENDER_WORDS = {
+    "female": "female", "girl": "female", "woman": "female", "lady": "female", "gal": "female",
+    "male": "male", "boy": "male", "man": "male", "guy": "male", "dude": "male",
+}
+SELF_GENDER_RE = re.compile(
+    r"\b(?:i\s*am|i'?m|im)\s+(?:a\s+)?(" + "|".join(SELF_GENDER_WORDS) + r")\b", re.IGNORECASE
+)
+
+
+def parse_gender_word(word: str) -> str | None:
+    """'girl' -> 'female', 'Male' -> 'male', anything else None."""
+    return SELF_GENDER_WORDS.get((word or "").strip().lower())
+
+
+def parse_self_gender(text: str) -> str | None:
+    """Gender a member states about themselves ("I'm a girl", "i am male"), else None."""
+    match = SELF_GENDER_RE.search(text or "")
+    return parse_gender_word(match.group(1)) if match else None
 
 
 class RateGate:
@@ -607,6 +673,7 @@ class CrushState:
 
     path: Path
     data: dict = field(default_factory=lambda: {"opt_out": {}, "notice": {}})
+    # Gender members set for themselves: {"guild_id": {"user_id": "male"|"female"}}.
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -625,6 +692,16 @@ class CrushState:
                 }
             if isinstance(notice, dict):
                 self.data["notice"] = {str(k): True for k, v in notice.items() if v is True}
+            genders = loaded.get("gender")
+            if isinstance(genders, dict):
+                cleaned = {
+                    str(g): {str(u): v for u, v in users.items() if v in ("male", "female")}
+                    for g, users in genders.items()
+                    if isinstance(users, dict)
+                }
+                cleaned = {g: users for g, users in cleaned.items() if users}
+                if cleaned:
+                    self.data["gender"] = cleaned
             disabled = loaded.get("disabled")
             if isinstance(disabled, dict) and disabled:
                 self.data["disabled"] = {str(k): True for k, v in disabled.items() if v is True}
@@ -660,11 +737,28 @@ class CrushState:
         return self._save()
 
     def enabled(self, guild_id: int) -> bool:
-        """On once the notice was posted, until an admin turns it off."""
-        return self.notice_posted(guild_id) and str(guild_id) not in self.data.get("disabled", {})
+        """On by default in every server, until an admin turns it off."""
+        return str(guild_id) not in self.data.get("disabled", {})
+
+    def gender(self, guild_id: int, user_id: int) -> str | None:
+        return self.data.get("gender", {}).get(str(guild_id), {}).get(str(user_id))
+
+    def set_gender(self, guild_id: int, user_id: int, gender: str | None) -> bool:
+        """Set ("male"/"female") or clear (None) a member's own gender."""
+        genders = self.data.setdefault("gender", {})
+        users = genders.setdefault(str(guild_id), {})
+        if gender in ("male", "female"):
+            users[str(user_id)] = gender
+        else:
+            users.pop(str(user_id), None)
+        if not users:
+            genders.pop(str(guild_id), None)
+        if not genders:
+            self.data.pop("gender", None)
+        return self._save()
 
     def set_enabled(self, guild_id: int, value: bool) -> bool:
-        """Turn /crush on or off. Turning it back on never re-posts the notice."""
+        """Turn crush on or off. Turning it back on never re-posts the notice."""
         disabled = self.data.setdefault("disabled", {})
         if value:
             disabled.pop(str(guild_id), None)

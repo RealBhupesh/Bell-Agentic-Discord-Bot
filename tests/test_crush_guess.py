@@ -85,24 +85,39 @@ class ParseRenderTests(unittest.TestCase):
             gender_of=lambda u: pg, lines_used=30,
         )
 
-    def test_guess_with_gender_from_roles(self):
+    def test_guess_with_opposite_gender(self):
         out = self.render({"guess": "Member A", "confidence": 0.8, "chemistry": "teasing"})
-        self.assertIn("opposite gender (by server roles)", out)
+        self.assertIn("opposite gender", out)
+        self.assertIn("crush score", out)
         self.assertIn("Ann", out)
         self.assertIn("playful guess", out)
 
-    def test_unknown_gender_is_not_guessed(self):
+    def test_unknown_gender_says_how_to_set_it(self):
         out = self.render({"guess": "Member A", "confidence": 0.8}, tg=None)
-        self.assertIn("gender unknown", out)
+        self.assertIn("/setgender", out)
 
-    def test_low_confidence_or_invented_guess_gives_none(self):
-        self.assertIn("no clear guess", self.render({"guess": "Member A", "confidence": 0.2}))
-        self.assertIn("no clear guess", self.render({"guess": "Member Z", "confidence": 0.9}))
+    def test_low_confidence_or_invented_guess_falls_back_to_top_chat_partner(self):
+        for mj in ({"guess": "Member B", "confidence": 0.2}, {"guess": "Member Z", "confidence": 0.9}):
+            r = cg.build_result(
+                target_name="Sam", counts=Counter({1: 5, 2: 2}), names={1: "Member A", 2: "Member B"},
+                display={1: "Ann", 2: "Bo"}, model_json=mj, target_gender="male",
+                gender_of=lambda u: "female", lines_used=30,
+            )
+            self.assertEqual(r.guess_name, "Ann")
+            self.assertEqual(r.guess_source, "chats")
 
-    def test_model_failure_still_shows_local_counts(self):
+    def test_confident_model_can_pick_another_top_candidate(self):
+        r = cg.build_result(
+            target_name="Sam", counts=Counter({1: 5, 2: 4}), names={1: "Member A", 2: "Member B"},
+            display={1: "Ann", 2: "Bo"}, model_json={"guess": "Member B", "confidence": 0.9},
+            target_gender=None, gender_of=lambda u: None, lines_used=30,
+        )
+        self.assertEqual((r.guess_name, r.guess_source), ("Bo", "ai"))
+
+    def test_model_failure_still_names_a_crush(self):
         out = self.render({})
-        self.assertIn("Ann (5)", out)
-        self.assertIn("no clear guess", out)
+        self.assertIn("Ann (", out)
+        self.assertIn("Crush: **Ann**", out)
 
     def test_no_partners(self):
         out = cg.render_result(target_name="S", counts=Counter(), names={}, display={}, model_json={},
@@ -211,12 +226,18 @@ class ResultTests(unittest.TestCase):
             gender_of=lambda u: "female", lines_used=30, bonds=bonds,
         )
 
-    def test_partners_carry_meter_and_direction(self):
+    def test_partners_carry_score_meter_and_direction(self):
         r = self.build({})
-        self.assertEqual(r.partners[0], ("Ann", 8, 1.0, "mutual"))
+        self.assertEqual(r.partners[0], ("Ann", cg.crush_score(1.0, 1.0), 1.0, "mutual"))
         self.assertEqual(r.partners[1][2], 0.5)
         self.assertEqual(r.partners[1][3], "they reach out to Sam more")
-        self.assertIsNone(r.guess_name)
+        self.assertGreater(r.partners[0][1], r.partners[1][1])
+        self.assertEqual(r.guess_name, "Ann")
+
+    def test_crush_score_bounds(self):
+        self.assertEqual(cg.crush_score(0, 0, 0), 1)
+        self.assertEqual(cg.crush_score(1, 1, 1), 99)
+        self.assertEqual(cg.crush_score(1.0, 1.0, 0.0), 85)
 
     def test_confidence_given_as_percent_is_clamped(self):
         self.assertAlmostEqual(cg.parse_confidence(80), 0.8)
@@ -227,7 +248,8 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(cg.parse_confidence(None), 0.0)
         r = self.build({"guess": "member a", "confidence": 90})
         self.assertEqual(r.guess_name, "Ann")
-        self.assertIn("90% sure", r.text())
+        self.assertEqual(r.guess_source, "ai")
+        self.assertIn("crush score", r.text())
 
     def test_model_pseudonyms_are_shown_as_names(self):
         r = self.build({"chemistry": "Target and Member A banter; Member B lurks", "vibe_tags": ["Member A fan"],
@@ -268,19 +290,59 @@ class GateCacheStateTests(unittest.TestCase):
         t[0] = 101
         self.assertIsNone(c.get(2, 5))
 
-    def test_on_off_survives_restart_and_old_files_stay_on(self):
+    def test_on_by_default_and_off_survives_restart(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "s.json"
             s = cg.CrushState(p)
-            self.assertFalse(s.enabled(1))
+            self.assertTrue(s.enabled(1))
+            self.assertFalse(s.notice_posted(1))
             s.mark_notice_posted(1)
-            self.assertTrue(s.enabled(1))  # files from before on/off existed stay on
+            self.assertTrue(s.enabled(1))
             s.set_enabled(1, False)
             self.assertFalse(cg.CrushState(p).enabled(1))
             self.assertTrue(cg.CrushState(p).notice_posted(1))
             s.set_enabled(1, True)
             self.assertTrue(cg.CrushState(p).enabled(1))
             self.assertNotIn("disabled", __import__("json").loads(p.read_text()))
+
+
+class GenderTests(unittest.TestCase):
+    GENDERS = {1: "female", 2: "male", 3: None, 4: "female"}
+
+    def test_same_gender_partners_are_dropped_unknown_kept(self):
+        counts = Counter({1: 9, 2: 5, 3: 4, 4: 3})
+        kept, note = cg.apply_gender_preference(counts, "female", self.GENDERS.get)
+        self.assertEqual(set(kept), {2, 3})
+        self.assertEqual(note, "")
+
+    def test_unknown_target_gender_keeps_everyone(self):
+        counts = Counter({1: 9, 2: 5})
+        self.assertEqual(cg.apply_gender_preference(counts, None, self.GENDERS.get), (counts, ""))
+
+    def test_nobody_left_keeps_everyone_with_a_note(self):
+        counts = Counter({1: 9, 4: 3})
+        kept, note = cg.apply_gender_preference(counts, "female", self.GENDERS.get)
+        self.assertEqual(kept, counts)
+        self.assertIn("No opposite-gender match", note)
+
+    def test_self_gender_parsing(self):
+        for text, want in (("bell I'm a girl", "female"), ("i am male", "male"), ("Im a guy lol", "male"),
+                           ("bell i am a woman", "female"), ("I'm a gamer", None), ("girl power", None)):
+            self.assertEqual(cg.parse_self_gender(text), want, text)
+        self.assertEqual(cg.parse_gender_word("Boy"), "male")
+        self.assertIsNone(cg.parse_gender_word("other"))
+
+    def test_self_set_gender_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.json"
+            s = cg.CrushState(p)
+            self.assertIsNone(s.gender(1, 5))
+            s.set_gender(1, 5, "female")
+            self.assertEqual(cg.CrushState(p).gender(1, 5), "female")
+            self.assertIsNone(cg.CrushState(p).gender(2, 5))
+            s.set_gender(1, 5, None)
+            self.assertIsNone(cg.CrushState(p).gender(1, 5))
+            self.assertNotIn("gender", __import__("json").loads(p.read_text()))
 
 
 class WiringTests(unittest.TestCase):

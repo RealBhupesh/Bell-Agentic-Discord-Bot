@@ -16490,14 +16490,25 @@ async def on_command_error(ctx: commands.Context, error: Exception) -> None:
 # ---- /crush: playful guess from chat history (see crush_guess.py) ----
 CRUSH_MODEL = os.getenv("CRUSH_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
 CRUSH_REASONING_EFFORT = os.getenv("CRUSH_REASONING_EFFORT", "high").strip() or "high"
-CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "400") or 400))
-CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "12") or 12))
+CRUSH_SCAN_PER_CHANNEL = max(50, int(os.getenv("CRUSH_SCAN_PER_CHANNEL", "1000") or 1000))
+CRUSH_MAX_CHANNELS = max(1, int(os.getenv("CRUSH_MAX_CHANNELS", "20") or 20))
 CRUSH_SCAN_CONCURRENCY = 4
 crush_state = crush_guess.CrushState(CRUSH_STATE_FILE)
 crush_gate = crush_guess.RateGate(
     daily_cap=max(1, int(os.getenv("CRUSH_DAILY_CAP", str(crush_guess.DEFAULT_DAILY_CAP)) or crush_guess.DEFAULT_DAILY_CAP))
 )
 crush_cache = crush_guess.ResultCache()
+
+
+def crush_gender_of(guild: discord.Guild, user_id: int) -> str | None:
+    """What the member set with /setgender, else their gender roles, else None."""
+    own = crush_state.gender(guild.id, user_id)
+    if own:
+        return own
+    member = guild.get_member(user_id)
+    if member is None:
+        return None
+    return crush_guess.gender_from_role_names([r.name for r in getattr(member, "roles", [])])
 
 
 def crush_scan_channels(guild: discord.Guild) -> list[Any]:
@@ -16555,20 +16566,24 @@ def crush_embed(result: crush_guess.CrushResult, *, cached: bool) -> discord.Emb
         for name, score, fraction, direction in result.partners:
             icon = {"mutual": "\U0001f49e", "chats nearby": "\U0001f4ac"}.get(direction, "\U0001f440")
             label = f"{icon} {direction}" if direction else ""
-            rows.append(f"**{discord.utils.escape_markdown(name)}** `{crush_guess.meter(fraction)}` {score}  {label}".rstrip())
+            rows.append(f"**{discord.utils.escape_markdown(name)}** `{crush_guess.meter(score / 100)}` {score}%  {label}".rstrip())
         embed.add_field(name="Chemistry meter", value="\n".join(rows)[:1024], inline=False)
         if result.chemistry:
             embed.add_field(name="Chemistry read", value=result.chemistry[:1024], inline=False)
         if result.vibe_tags:
             embed.add_field(name="Vibe", value=" · ".join(result.vibe_tags)[:1024], inline=False)
         if result.guess_name:
+            how = "the AI's pick from how they talk" if result.guess_source == "ai" else "strongest bond in their chats"
             guess = (
-                f"**{discord.utils.escape_markdown(result.guess_name)}** "
-                f"`{crush_guess.meter(result.confidence)}` {int(result.confidence * 100)}% sure\n{result.gender_line}."
+                f"\U0001f498 **{discord.utils.escape_markdown(result.guess_name)}**\n"
+                f"Crush score `{crush_guess.meter(result.crush_score / 100)}` **{result.crush_score}/100**\n"
+                f"{result.gender_line} · {how}"
             )
         else:
             guess = "No clear guess. The chemistry is a mystery (or very well hidden)."
-        embed.add_field(name="Likely crush (a guess)", value=guess[:1024], inline=False)
+        if result.note:
+            guess += f"\n_{result.note}_"
+        embed.add_field(name="The crush (a guess)", value=guess[:1024], inline=False)
     footer = f"{crush_guess.DISCLAIMER.replace('`', '')} · {result.lines_used} chat lines"
     if cached:
         footer += " · same result as earlier (cached up to 30 min)"
@@ -16586,18 +16601,22 @@ async def send_crush_result(ctx: commands.Context, result: crush_guess.CrushResu
 @bot.hybrid_command(name="crush")
 @commands.guild_only()
 async def crush_command(ctx: commands.Context, member: discord.Member | None = None) -> None:
-    """Playful AI guess of who a member (or you) vibes with most. Opt out with /nocrush."""
+    """Find a member's (or your) crush from their chats. Opt out with /nocrush."""
     guild = ctx.guild
     member = member or ctx.author
     if member.bot:
-        await ctx.send("This command is for server members only.")
+        await ctx.send("Bots don't catch feelings. Try a human. \U0001f916")
         return
     if not crush_state.enabled(guild.id):
-        if crush_state.notice_posted(guild.id):
-            await ctx.send("/crush is switched off in this server. An admin can run `&crushguess on`.")
-        else:
-            await ctx.send("/crush has not been switched on in this server yet. An admin can run `&crushguess on`.")
+        await ctx.send("The crush finder is switched off in this server. An admin can run `&crushguess on`.")
         return
+    if not crush_state.notice_posted(guild.id):
+        # First use in this server: tell everyone what it does and how to opt out.
+        try:
+            await ctx.channel.send(crush_guess.NOTICE, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+        crush_state.mark_notice_posted(guild.id)
     if crush_state.opted_out(guild.id, member.id):
         await ctx.send("That member opted out of /crush.")
         return
@@ -16617,7 +16636,10 @@ async def crush_command(ctx: commands.Context, member: discord.Member | None = N
         excluded = crush_state.opted_out_set(guild.id)
         msgs = await collect_crush_messages(guild, member.id)
         bonds = crush_guess.analyze_bonds(msgs, member.id, excluded, now=time.time())
-        counts = crush_guess.rank_bonds(bonds)
+        target_gender = crush_gender_of(guild, member.id)
+        counts, gender_note = crush_guess.apply_gender_preference(
+            crush_guess.rank_bonds(bonds), target_gender, lambda uid: crush_gender_of(guild, uid)
+        )
         text, names, lines = crush_guess.build_history_file(
             msgs, member.id, excluded, counts, crush_guess.history_char_budget()
         )
@@ -16652,13 +16674,11 @@ async def crush_command(ctx: commands.Context, member: discord.Member | None = N
         result = crush_guess.build_result(
             target_name=member.display_name,
             counts=counts, names=names, display=display, model_json=model_json,
-            target_gender=crush_guess.gender_from_role_names([r.name for r in member.roles]),
-            gender_of=lambda uid: (
-                crush_guess.gender_from_role_names([r.name for r in guild.get_member(uid).roles])
-                if guild.get_member(uid) else None
-            ),
+            target_gender=target_gender,
+            gender_of=lambda uid: crush_gender_of(guild, uid),
             lines_used=lines,
             bonds=bonds,
+            note=gender_note,
         )
     if model_json:  # only cache a full answer; a failed model call can be retried
         crush_cache.put(guild.id, member.id, result)
@@ -16682,6 +16702,30 @@ async def crushme_command(ctx: commands.Context) -> None:
     await ctx.send("You're back in /crush." if ok else "Done for now, but saving failed.")
 
 
+@bot.hybrid_command(name="setgender")
+@commands.guild_only()
+async def setgender_command(ctx: commands.Context, gender: str = "") -> None:
+    """Tell Bell your gender for the crush finder: male, female, or clear."""
+    choice = (gender or "").strip().lower()
+    if choice in {"clear", "reset", "none", "remove"}:
+        crush_state.set_gender(ctx.guild.id, ctx.author.id, None)
+        crush_cache.clear_guild(ctx.guild.id)
+        text = "Cleared. I'll go by your gender roles, if you have any."
+    else:
+        parsed = crush_guess.parse_gender_word(choice)
+        if parsed is None:
+            current = crush_gender_of(ctx.guild, ctx.author.id) or "not set"
+            text = f"Your gender for crush: **{current}**. Use `/setgender male`, `/setgender female` or `/setgender clear`."
+        else:
+            ok = crush_state.set_gender(ctx.guild.id, ctx.author.id, parsed)
+            crush_cache.clear_guild(ctx.guild.id)
+            text = f"Got it, you're set as **{parsed}**." + ("" if ok else " (Saving failed, so it may not survive a restart.)")
+    if ctx.interaction:
+        await ctx.send(text, ephemeral=True)
+    else:
+        await ctx.send(text)
+
+
 @bot.command(name="crushguess")
 @commands.guild_only()
 @commands.has_permissions(manage_guild=True)
@@ -16693,15 +16737,14 @@ async def crushguess_admin(ctx: commands.Context, action: str = "status", channe
         if crush_state.enabled(guild_id):
             await ctx.send("/crush is already on here.")
             return
+        crush_state.set_enabled(guild_id, True)
         if crush_state.notice_posted(guild_id):
-            crush_state.set_enabled(guild_id, True)
             await ctx.send("/crush is back on. (The notice was already posted once, so it isn't repeated.)")
             return
         target = channel or ctx.channel
         await target.send(crush_guess.NOTICE)
         crush_state.mark_notice_posted(guild_id)
-        crush_state.set_enabled(guild_id, True)
-        await ctx.send(f"/crush enabled. Notice posted in {target.mention}.")
+        await ctx.send(f"/crush is on. Notice posted in {target.mention}.")
     elif action in {"off", "disable"}:
         crush_state.set_enabled(guild_id, False)
         crush_cache.clear_guild(guild_id)
