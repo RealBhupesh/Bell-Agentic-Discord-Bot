@@ -155,8 +155,8 @@ def test_no_code_path_analyzes_a_target_members_messages():
     # Nothing in the passive message pipeline feeds the game.
     on_message = bot_source().split("async def on_message(", 1)[1].split("\nasync def ", 1)[0]
     assert "CRUSH_GAME" not in on_message and "crush_game" not in on_message
-    # A pointed-at message is only used if the invoker wrote it.
-    assert "pointed_input(ctx.author.id, resolved.author.id, resolved.content)" in section
+    # The dice-game commands were removed; only the opt-out commands remain.
+    assert 'name="crushmeter"' not in section and 'name="crushgame"' not in section
 
 
 def test_target_member_is_only_used_for_identity_and_name():
@@ -319,8 +319,8 @@ def test_no_code_path_reads_dms():
     section = crush_section()
     for forbidden in ("DMChannel", "create_dm", "dm_channel", "ctx.author.send"):
         assert forbidden not in section
-    # Every crush/exclude/wipe command is server-only.
-    assert section.count("@commands.guild_only()") == 5
+    # Every remaining exclude/include/wipefun command is server-only.
+    assert section.count("@commands.guild_only()") == 3
 
 
 def test_old_history_mining_path_is_removed():
