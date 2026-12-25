@@ -4753,11 +4753,10 @@ def _aicrush_is_valid_alias_token(token: str) -> bool:
     return token not in AICRUSH_ALIAS_STOP_WORDS
 
 
-def _build_member_aicrush_aliases(member: discord.Member) -> dict[str, list[str]]:
+def _name_aliases(display_name: str, username: str, *, include_compact: bool = False) -> dict[str, list[str]]:
     phrases: set[str] = set()
     tokens: set[str] = set()
-    raw_names = [member.display_name, member.name]
-    for raw_name in raw_names:
+    for raw_name in (display_name, username):
         normalized = normalize_aicrush_text(raw_name)
         if not normalized:
             continue
@@ -4769,13 +4768,19 @@ def _build_member_aicrush_aliases(member: discord.Member) -> dict[str, list[str]
             merged = "".join(parts)
             if len(merged) >= 4 and merged not in AICRUSH_ALIAS_STOP_WORDS:
                 phrases.add(merged)
+    if include_compact and len(compact := _altfinder_compact_name(display_name)) >= 4:
+        phrases.add(compact)
     return {"phrases": sorted(phrases), "tokens": sorted(tokens)}
+
+
+def _build_member_aicrush_aliases(member: discord.Member) -> dict[str, list[str]]:
+    return _name_aliases(member.display_name, member.name)
 
 
 def get_guild_aicrush_alias_index(guild: discord.Guild) -> dict[str, Any]:
     cached = AICRUSH_ALIAS_CACHE.get(guild.id)
     now = time.monotonic()
-    if cached and now - cached[0] < 900:
+    if cached and now - cached[0] < 900 and cached[1]["size"] == len(guild.members):
         return cached[1]
 
     tokens: dict[str, set[int]] = defaultdict(set)
@@ -4799,6 +4804,7 @@ def get_guild_aicrush_alias_index(guild: discord.Guild) -> dict[str, Any]:
             lengths[phrase[:4]].add(len(phrase))
             phrase_map[phrase] = (ordinal, sorted(ids))
     index = {
+        "size": len(guild.members),
         "token_map": {token: sorted(ids) for token, ids in tokens.items() if len(ids) <= 2},
         "phrase_map": phrase_map,
         "lengths": dict(lengths),
@@ -5348,23 +5354,10 @@ async def collect_aicrush_interactions(
             ),
         }
 
-    channels = guild_state.get("channels", {})
-    channels_total = len(channels) if isinstance(channels, dict) else 0
-    channels_fully_scanned = 0
-    if isinstance(channels, dict):
-        channels_fully_scanned = sum(
-            1
-            for row in channels.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_state.get("meta", {})
-    freshness_ts = max(
-        float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-        float(meta.get("last_backfill_ts", 0.0) or 0.0),
-    )
+    coverage = _scan_coverage(guild_state)
     return AICrushContext(
         target_message_count=int(target_row.get("message_count", 0) or 0) if isinstance(target_row, dict) else 0,
-        scanned_messages=int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
+        scanned_messages=coverage["messages_indexed"],
         target_topics=[
             topic
             for topic, _ in sorted(
@@ -5377,12 +5370,8 @@ async def collect_aicrush_interactions(
         reverse_name_hit_affinity=reverse_name_hit_affinity,
         candidate_samples=candidate_samples,
         target_samples=target_samples[:10],
-        scan_coverage={
-            "channels_total": channels_total,
-            "channels_fully_scanned": channels_fully_scanned,
-            "messages_indexed": int(meta.get("messages_indexed", 0) or 0) if isinstance(meta, dict) else 0,
-        },
-        data_freshness_ts=freshness_ts,
+        scan_coverage=coverage,
+        data_freshness_ts=max(coverage["last_indexed_message_ts"], coverage["last_backfill_ts"]),
         outbound_counts=outbound_counts,
         inbound_counts=inbound_counts,
         topic_overlap=topic_overlap,
@@ -5872,27 +5861,6 @@ async def build_aicrush_pair_explanation(
         return local_reason
 
 
-def _altfinder_name_aliases(display_name: str, username: str) -> dict[str, list[str]]:
-    phrases: set[str] = set()
-    tokens: set[str] = set()
-    for raw_name in (display_name, username):
-        normalized = normalize_aicrush_text(raw_name)
-        if not normalized:
-            continue
-        if len(normalized) >= 3 and normalized not in AICRUSH_ALIAS_STOP_WORDS:
-            phrases.add(normalized)
-        parts = [part for part in normalized.split() if _aicrush_is_valid_alias_token(part)]
-        tokens.update(parts)
-        if len(parts) >= 2:
-            merged = "".join(parts)
-            if len(merged) >= 4 and merged not in AICRUSH_ALIAS_STOP_WORDS:
-                phrases.add(merged)
-    compact = _altfinder_compact_name(display_name)
-    if len(compact) >= 4:
-        phrases.add(compact)
-    return {"phrases": sorted(phrases), "tokens": sorted(tokens)}
-
-
 def _altfinder_compact_name(text: str) -> str:
     return normalize_aicrush_text(text).replace(" ", "")
 
@@ -5924,12 +5892,7 @@ def _altfinder_counter_overlap(left: dict[str, int], right: dict[str, int]) -> f
 
 
 def _altfinder_set_overlap(left: set[int] | set[str], right: set[int] | set[str]) -> float:
-    if not left or not right:
-        return 0.0
-    union = left.union(right)
-    if not union:
-        return 0.0
-    return round(len(left.intersection(right)) / len(union), 4)
+    return round(len(left & right) / len(left | right), 4) if left and right else 0.0
 
 
 def _altfinder_scalar_similarity(left: float, right: float, scale: float) -> float:
@@ -6013,7 +5976,7 @@ def _altfinder_apply_user_snapshot(row: dict[str, Any], user: discord.abc.User) 
     username = getattr(user, "name", display_name)
     row["display_name"] = display_name
     row["username"] = username
-    row["aliases"] = _altfinder_name_aliases(display_name, username)
+    row["aliases"] = _name_aliases(display_name, username, include_compact=True)
     created_at = getattr(user, "created_at", None)
     joined_at = getattr(user, "joined_at", None)
     row["created_at_ts"] = created_at.timestamp() if created_at else 0.0
@@ -6055,105 +6018,49 @@ def _altfinder_sync_presence_snapshot(
     row["presence_prev_status"] = status_name
 
 
+_PROFILE_COUNTERS = (
+    "topics", "bigrams", "starter_tokens", "ending_tokens", "top_channels", "active_hours",
+    "active_weekdays", "presence_hours", "presence_weekdays", "status_counts", "status_transitions",
+    "reply_targets", "mention_targets", "copresence_targets", "profile_signatures",
+)
+_PROFILE_TOTALS = (
+    "message_count", "message_total_chars", "message_total_words", "question_count", "exclaim_count",
+    "emoji_total", "uppercase_chars_total", "link_count", "attachment_count",
+    "mention_message_count", "reply_message_count", "topic_token_total",
+)
+
+
 def _altfinder_get_user_row(guild_state: dict[str, Any], user_id: int) -> dict[str, Any]:
     users = guild_state.setdefault("users", {})
     key = str(user_id)
     row = users.get(key)
     if not isinstance(row, dict):
-        row = {
-            "display_name": f"user-{user_id}",
-            "username": f"user-{user_id}",
-            "aliases": {"phrases": [], "tokens": []},
-            "created_at_ts": 0.0,
-            "joined_at_ts": 0.0,
-            "avatar_key": "",
-            "display_avatar_key": "",
-            "default_avatar_key": "",
-            "message_count": 0,
-            "last_message_ts": 0.0,
-            "message_total_chars": 0,
-            "message_total_words": 0,
-            "question_count": 0,
-            "exclaim_count": 0,
-            "emoji_total": 0,
-            "uppercase_chars_total": 0,
-            "link_count": 0,
-            "attachment_count": 0,
-            "mention_message_count": 0,
-            "reply_message_count": 0,
-            "topic_token_total": 0,
-            "topics": {},
-            "bigrams": {},
-            "samples": [],
-            "starter_tokens": {},
-            "ending_tokens": {},
-            "top_channels": {},
-            "active_hours": {},
-            "active_weekdays": {},
-            "presence_hours": {},
-            "presence_weekdays": {},
-            "status_counts": {},
-            "status_transitions": {},
-            "last_status": "offline",
-            "last_status_ts": 0.0,
-            "presence_prev_status": "",
-            "reply_targets": {},
-            "mention_targets": {},
-            "copresence_targets": {},
-            "profile_signatures": {},
+        users[key] = row = {
+            "display_name": f"user-{user_id}", "username": f"user-{user_id}",
+            "created_at_ts": 0.0, "joined_at_ts": 0.0, "last_message_ts": 0.0,
+            "avatar_key": "", "display_avatar_key": "", "default_avatar_key": "",
+            "last_status": "offline", "last_status_ts": 0.0, "presence_prev_status": "",
+            **dict.fromkeys(_PROFILE_TOTALS, 0),
         }
-        users[key] = row
-    for field in (
-        "aliases",
-        "topics",
-        "bigrams",
-        "samples",
-        "starter_tokens",
-        "ending_tokens",
-        "top_channels",
-        "active_hours",
-        "active_weekdays",
-        "presence_hours",
-        "presence_weekdays",
-        "status_counts",
-        "status_transitions",
-        "reply_targets",
-        "mention_targets",
-        "copresence_targets",
-        "profile_signatures",
-    ):
-        current = row.get(field)
-        if field == "samples":
-            if not isinstance(current, list):
-                row[field] = []
-        elif field == "aliases":
-            if not isinstance(current, dict):
-                row[field] = {"phrases": [], "tokens": []}
-            else:
-                if not isinstance(current.get("phrases"), list):
-                    current["phrases"] = []
-                if not isinstance(current.get("tokens"), list):
-                    current["tokens"] = []
-        elif not isinstance(current, dict):
+    if not isinstance(row.get("aliases"), dict):
+        row["aliases"] = {}
+    for field in ("phrases", "tokens"):
+        if not isinstance(row["aliases"].get(field), list):
+            row["aliases"][field] = []
+    if not isinstance(row.get("samples"), list):
+        row["samples"] = []
+    for field in _PROFILE_COUNTERS:
+        if not isinstance(row.get(field), dict):
             row[field] = {}
     return row
 
 
 def _altfinder_extract_valid_tokens(text: str) -> list[str]:
-    tokens: list[str] = []
-    for token in aicrush_tokenize(text):
-        if _aicrush_is_valid_alias_token(token):
-            tokens.append(token)
-    return tokens
+    return [token for token in aicrush_tokenize(text) if _aicrush_is_valid_alias_token(token)]
 
 
 def _altfinder_extract_bigrams(tokens: list[str]) -> list[str]:
-    output: list[str] = []
-    for first, second in zip(tokens, tokens[1:]):
-        if first == second:
-            continue
-        output.append(f"{first} {second}")
-    return output
+    return [f"{a} {b}" for a, b in zip(tokens, tokens[1:]) if a != b]
 
 
 def _altfinder_invalidate_guild_cache(guild_id: int) -> None:
@@ -6168,26 +6075,24 @@ def _altfinder_sample_texture(samples: list[str], limit: int = 2) -> str:
     return " | ".join(chosen) if chosen else "no visible sample texture"
 
 
-def refresh_altfinder_member_directory(guild: discord.Guild) -> None:
-    guild_state = get_guild_altfinder_state(guild.id)
-    for member in guild.members:
-        if member.bot:
-            continue
-        row = _altfinder_get_user_row(guild_state, member.id)
-        _altfinder_apply_user_snapshot(row, member)
-        _altfinder_sync_presence_snapshot(row, member, increment_history=False)
-    _mark_altfinder_dirty()
-
-
-def record_altfinder_presence(member: discord.Member) -> None:
-    if member.bot:
-        return
-    guild_state = get_guild_altfinder_state(member.guild.id)
-    row = _altfinder_get_user_row(guild_state, member.id)
+def _sync_member(state: dict, member: discord.Member, *, presence_event: bool = False) -> None:
+    row = _altfinder_get_user_row(state, member.id)
     _altfinder_apply_user_snapshot(row, member)
-    _altfinder_sync_presence_snapshot(row, member, increment_history=True)
-    _mark_altfinder_dirty()
-    _altfinder_invalidate_guild_cache(member.guild.id)
+    _altfinder_sync_presence_snapshot(row, member, increment_history=presence_event)
+
+
+def _refresh_profiles(guild: discord.Guild, *, social: bool) -> set[int]:
+    state = get_guild_socialintel_state(guild.id) if social else get_guild_altfinder_state(guild.id)
+    current = set()
+    for member in guild.members:
+        if not member.bot:
+            _sync_member(state, member)
+            current.add(member.id)
+    if social:
+        _mark_socialintel_dirty()
+    else:
+        _mark_altfinder_dirty()
+    return current
 
 
 def _increment(row: dict, key: str, amount: int = 1) -> None:
@@ -6314,79 +6219,55 @@ def _altfinder_user_metrics(row: dict[str, Any]) -> dict[str, Any]:
         "mention_rate": int(row.get("mention_message_count", 0) or 0) / max(1, message_count),
         "reply_rate": int(row.get("reply_message_count", 0) or 0) / max(1, message_count),
         "vocab_diversity": len(topics) / max(1, topic_total),
-        "topics": topics,
-        "bigrams": row.get("bigrams", {}) if isinstance(row.get("bigrams"), dict) else {},
-        "starter_tokens": row.get("starter_tokens", {}) if isinstance(row.get("starter_tokens"), dict) else {},
-        "ending_tokens": row.get("ending_tokens", {}) if isinstance(row.get("ending_tokens"), dict) else {},
-        "top_channels": row.get("top_channels", {}) if isinstance(row.get("top_channels"), dict) else {},
-        "active_hours": row.get("active_hours", {}) if isinstance(row.get("active_hours"), dict) else {},
-        "active_weekdays": row.get("active_weekdays", {}) if isinstance(row.get("active_weekdays"), dict) else {},
-        "presence_hours": row.get("presence_hours", {}) if isinstance(row.get("presence_hours"), dict) else {},
-        "presence_weekdays": row.get("presence_weekdays", {}) if isinstance(row.get("presence_weekdays"), dict) else {},
-        "status_counts": row.get("status_counts", {}) if isinstance(row.get("status_counts"), dict) else {},
-        "status_transitions": row.get("status_transitions", {}) if isinstance(row.get("status_transitions"), dict) else {},
+        **{key: row[key] if isinstance(row.get(key), dict) else {} for key in _PROFILE_COUNTERS},
         "last_status": str(row.get("last_status", "offline") or "offline"),
-        "reply_targets": row.get("reply_targets", {}) if isinstance(row.get("reply_targets"), dict) else {},
-        "mention_targets": row.get("mention_targets", {}) if isinstance(row.get("mention_targets"), dict) else {},
-        "copresence_targets": row.get("copresence_targets", {}) if isinstance(row.get("copresence_targets"), dict) else {},
         "samples": row.get("samples", []) if isinstance(row.get("samples"), list) else [],
-        "profile_signatures": row.get("profile_signatures", {}) if isinstance(row.get("profile_signatures"), dict) else {},
     }
 
 
 @dataclass
-class AltFinderContext:
+class SocialIntelContext:
     target_row: dict[str, Any]
     target_metrics: dict[str, Any]
     target_message_count: int
     scan_coverage: dict[str, Any]
     candidate_rows: dict[int, dict[str, Any]]
     current_member_ids: set[int]
+
+
+@dataclass
+class AltFinderContext(SocialIntelContext):
     suspect_ids: list[int]
 
 
-def collect_altfinder_context(guild: discord.Guild, target_member: discord.Member) -> AltFinderContext:
-    refresh_altfinder_member_directory(guild)
-    guild_state = get_guild_altfinder_state(guild.id)
-    users = guild_state.get("users", {}) if isinstance(guild_state.get("users"), dict) else {}
-    target_row = _altfinder_get_user_row(guild_state, target_member.id)
-    target_metrics = _altfinder_user_metrics(target_row)
-    candidate_rows: dict[int, dict[str, Any]] = {}
-    for user_key, row in users.items():
-        if not isinstance(row, dict):
+def _profile_context(guild: discord.Guild, member: discord.Member, *, social: bool) -> dict[str, Any]:
+    current = _refresh_profiles(guild, social=social)
+    state = get_guild_socialintel_state(guild.id) if social else get_guild_altfinder_state(guild.id)
+    target = _altfinder_get_user_row(state, member.id)
+    metrics = _altfinder_user_metrics(target)
+    candidates = {}
+    for key, row in state["users"].items():
+        uid = _unsigned(key)
+        if uid is None or uid == member.id or not isinstance(row, dict):
             continue
-        try:
-            user_id = int(user_key)
-        except (TypeError, ValueError):
-            continue
-        if user_id == target_member.id:
-            continue
-        candidate_rows[user_id] = row
-    current_member_ids = {member.id for member in guild.members if not member.bot}
-    channels = guild_state.get("channels", {}) if isinstance(guild_state.get("channels"), dict) else {}
-    channels_total = len(channels)
-    channels_fully_scanned = sum(
-        1
-        for row in channels.values()
-        if isinstance(row, dict) and bool(row.get("fully_scanned"))
+        # Only a moderator's AltFinder report may include previously seen users.
+        if not social or uid in current:
+            candidates[uid] = row
+    return dict(
+        target_row=target, target_metrics=metrics, target_message_count=metrics["message_count"],
+        scan_coverage=_scan_coverage(state), candidate_rows=candidates, current_member_ids=current,
     )
-    meta = guild_state.get("meta", {}) if isinstance(guild_state.get("meta"), dict) else {}
-    scan_coverage = {
-        "channels_total": channels_total,
-        "channels_fully_scanned": channels_fully_scanned,
-        "messages_indexed": int(meta.get("messages_indexed", 0) or 0),
-        "last_backfill_ts": float(meta.get("last_backfill_ts", 0.0) or 0.0),
-        "last_indexed_message_ts": float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
-    }
+
+
+def collect_altfinder_context(guild: discord.Guild, target_member: discord.Member) -> AltFinderContext:
     return AltFinderContext(
-        target_row=target_row,
-        target_metrics=target_metrics,
-        target_message_count=int(target_row.get("message_count", 0) or 0),
-        scan_coverage=scan_coverage,
-        candidate_rows=candidate_rows,
-        current_member_ids=current_member_ids,
+        **_profile_context(guild, target_member, social=False),
         suspect_ids=get_altfinder_suspects(guild.id, target_member.id),
     )
+
+
+def collect_socialintel_context(guild: discord.Guild, target_member: discord.Member) -> SocialIntelContext:
+    return SocialIntelContext(**_profile_context(guild, target_member, social=True))
 
 
 def _altfinder_name_similarity(target_row: dict[str, Any], candidate_row: dict[str, Any]) -> float:
@@ -7091,8 +6972,10 @@ def _socialintel_get_pair_row(
     guild_state: dict[str, Any],
     left_user_id: int,
     right_user_id: int,
+    *,
+    create: bool = True,
 ) -> dict[str, Any]:
-    pairs = guild_state.setdefault("pairs", {})
+    pairs = guild_state.setdefault("pairs", {}) if create else guild_state.get("pairs", {})
     key = _socialintel_pair_key(left_user_id, right_user_id)
     row = pairs.get(key)
     if not isinstance(row, dict):
@@ -7108,7 +6991,10 @@ def _socialintel_get_pair_row(
             "last_active_ts": 0.0,
             "samples": [],
         }
-        pairs[key] = row
+        if create:
+            pairs[key] = row
+    if not create:
+        return row
     for field in ("reply_counts", "mention_counts", "shared_channels", "shared_hours"):
         if not isinstance(row.get(field), dict):
             row[field] = {}
@@ -7202,28 +7088,6 @@ def _socialintel_invalidate_guild_cache(guild_id: int) -> None:
     SOCIALINTEL_RESULT_CACHE.pop(guild_id, None)
 
 
-def refresh_socialintel_member_directory(guild: discord.Guild) -> None:
-    guild_state = get_guild_socialintel_state(guild.id)
-    for member in guild.members:
-        if member.bot:
-            continue
-        row = _altfinder_get_user_row(guild_state, member.id)
-        _altfinder_apply_user_snapshot(row, member)
-        _altfinder_sync_presence_snapshot(row, member, increment_history=False)
-    _mark_socialintel_dirty()
-
-
-def record_socialintel_presence(member: discord.Member) -> None:
-    if member.bot:
-        return
-    guild_state = get_guild_socialintel_state(member.guild.id)
-    row = _altfinder_get_user_row(guild_state, member.id)
-    _altfinder_apply_user_snapshot(row, member)
-    _altfinder_sync_presence_snapshot(row, member, increment_history=True)
-    _mark_socialintel_dirty()
-    _socialintel_invalidate_guild_cache(member.guild.id)
-
-
 def index_socialintel_message(message: discord.Message, *, backfill: bool = False) -> set[int]:
     return _index_profile_message(message, backfill, social=True)
 
@@ -7258,66 +7122,12 @@ async def run_socialintel_backfill(
         )
 
 
-def _socialintel_user_metrics(row: dict[str, Any]) -> dict[str, Any]:
-    return _altfinder_user_metrics(row)
-
-
-@dataclass
-class SocialIntelContext:
-    target_row: dict[str, Any]
-    target_metrics: dict[str, Any]
-    target_message_count: int
-    scan_coverage: dict[str, Any]
-    candidate_rows: dict[int, dict[str, Any]]
-    current_member_ids: set[int]
-
-
-def collect_socialintel_context(guild: discord.Guild, target_member: discord.Member) -> SocialIntelContext:
-    refresh_socialintel_member_directory(guild)
-    guild_state = get_guild_socialintel_state(guild.id)
-    users = guild_state.get("users", {}) if isinstance(guild_state.get("users"), dict) else {}
-    target_row = _altfinder_get_user_row(guild_state, target_member.id)
-    target_metrics = _socialintel_user_metrics(target_row)
-    current_member_ids = {member.id for member in guild.members if not member.bot}
-    candidate_rows: dict[int, dict[str, Any]] = {}
-    for user_key, row in users.items():
-        if not isinstance(row, dict):
-            continue
-        try:
-            user_id = int(user_key)
-        except (TypeError, ValueError):
-            continue
-        if user_id == target_member.id or user_id not in current_member_ids:
-            continue
-        candidate_rows[user_id] = row
-    channels = guild_state.get("channels", {}) if isinstance(guild_state.get("channels"), dict) else {}
-    meta = guild_state.get("meta", {}) if isinstance(guild_state.get("meta"), dict) else {}
-    scan_coverage = {
-        "channels_total": len(channels),
-        "channels_fully_scanned": sum(
-            1
-            for row in channels.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        ),
-        "messages_indexed": int(meta.get("messages_indexed", 0) or 0),
-        "last_backfill_ts": float(meta.get("last_backfill_ts", 0.0) or 0.0),
-    }
-    return SocialIntelContext(
-        target_row=target_row,
-        target_metrics=target_metrics,
-        target_message_count=int(target_row.get("message_count", 0) or 0),
-        scan_coverage=scan_coverage,
-        candidate_rows=candidate_rows,
-        current_member_ids=current_member_ids,
-    )
-
-
 def _socialintel_pair_stats(
     guild_state: dict[str, Any],
     left_user_id: int,
     right_user_id: int,
 ) -> dict[str, Any]:
-    pair_row = _socialintel_get_pair_row(guild_state, left_user_id, right_user_id)
+    pair_row = _socialintel_get_pair_row(guild_state, left_user_id, right_user_id, create=False)
     reply_counts = pair_row.get("reply_counts", {}) if isinstance(pair_row.get("reply_counts"), dict) else {}
     mention_counts = pair_row.get("mention_counts", {}) if isinstance(pair_row.get("mention_counts"), dict) else {}
     return {
@@ -7353,7 +7163,7 @@ def _socialintel_build_duo_row(
     if candidate_member is None or candidate_member.bot:
         return None
     target_metrics = context.target_metrics
-    candidate_metrics = _socialintel_user_metrics(candidate_row)
+    candidate_metrics = _altfinder_user_metrics(candidate_row)
     candidate_message_count = int(candidate_metrics.get("message_count", 0) or 0)
     if context.target_message_count < 8 or candidate_message_count < 8:
         return None
@@ -7632,7 +7442,7 @@ def _socialintel_metrics_from_entries(
             reply_target_id = id_to_author[entry.reference_message_id]
             if reply_target_id != user_id:
                 _altfinder_counter_update(row, "reply_targets", reply_target_id, 1, 32)
-    return _socialintel_user_metrics(row), int(row.get("message_count", 0) or 0)
+    return _altfinder_user_metrics(row), int(row.get("message_count", 0) or 0)
 
 
 def resolve_channel_or_thread(
@@ -7978,38 +7788,30 @@ def _socialintel_local_replycraft(
     }
 
 
-def _socialintel_scan_coverage(guild_id: int) -> dict[str, Any]:
-    guild_state = get_guild_socialintel_state(guild_id)
-    channels = guild_state.get("channels", {}) if isinstance(guild_state.get("channels"), dict) else {}
-    meta = guild_state.get("meta", {}) if isinstance(guild_state.get("meta"), dict) else {}
-    channels_total = len(channels)
-    channels_fully_scanned = sum(
-        1
-        for row in channels.values()
-        if isinstance(row, dict) and bool(row.get("fully_scanned"))
-    )
+def _scan_coverage(guild_state: dict[str, Any]) -> dict[str, Any]:
+    channels = guild_state["channels"]
+    meta = guild_state["meta"]
     return {
-        "channels_total": channels_total,
-        "channels_fully_scanned": channels_fully_scanned,
-        "messages_indexed": int(meta.get("messages_indexed", 0) or 0),
-        "last_backfill_ts": float(meta.get("last_backfill_ts", 0.0) or 0.0),
-        "last_incremental_ts": float(meta.get("last_incremental_ts", 0.0) or 0.0),
-        "last_indexed_message_ts": float(meta.get("last_indexed_message_ts", 0.0) or 0.0),
+        "channels_total": len(channels),
+        "channels_fully_scanned": sum(1 for row in channels.values() if isinstance(row, dict) and row.get("fully_scanned")),
+        "messages_indexed": int(_finite_number(meta.get("messages_indexed"))),
+        "last_backfill_ts": _finite_number(meta.get("last_backfill_ts")),
+        "last_incremental_ts": _finite_number(meta.get("last_incremental_ts")),
+        "last_indexed_message_ts": _finite_number(meta.get("last_indexed_message_ts")),
     }
 
 
+def _completed_scan(coverage: dict[str, Any]) -> bool:
+    return (coverage["channels_total"] > 0 and coverage["channels_fully_scanned"] == coverage["channels_total"]
+            and coverage["last_backfill_ts"] > 0)
+
+
+def _socialintel_scan_coverage(guild_id: int) -> dict[str, Any]:
+    return _scan_coverage(get_guild_socialintel_state(guild_id))
+
+
 def _socialintel_needs_backfill(guild_id: int) -> bool:
-    coverage = _socialintel_scan_coverage(guild_id)
-    channels_total = int(coverage.get("channels_total", 0) or 0)
-    channels_fully_scanned = int(coverage.get("channels_fully_scanned", 0) or 0)
-    last_backfill_ts = float(coverage.get("last_backfill_ts", 0.0) or 0.0)
-    if channels_total <= 0:
-        return True
-    if channels_fully_scanned < channels_total:
-        return True
-    if last_backfill_ts <= 0:
-        return True
-    return False
+    return not _completed_scan(_socialintel_scan_coverage(guild_id))
 
 
 async def maybe_run_socialintel_backfill(
@@ -8019,32 +7821,18 @@ async def maybe_run_socialintel_backfill(
     message_budget: int | None = None,
     time_budget_seconds: float | None = None,
 ) -> dict[str, Any]:
-    coverage = _socialintel_scan_coverage(guild.id)
-    if not force and not _socialintel_needs_backfill(guild.id):
-        return {
-            "scanned_messages": 0,
-            "channels_considered": int(coverage.get("channels_total", 0) or 0),
-            "channels_touched": 0,
-            "channels_fully_scanned": int(coverage.get("channels_fully_scanned", 0) or 0),
-            "messages_indexed": int(coverage.get("messages_indexed", 0) or 0),
-            "passes": 0,
-        }
-    lock = SOCIALINTEL_LOCKS[(guild.id, 0)]
-    async with lock:
+    async with SOCIALINTEL_LOCKS[(guild.id, 0)]:
         coverage = _socialintel_scan_coverage(guild.id)
-        if not force and not _socialintel_needs_backfill(guild.id):
+        if not force and _completed_scan(coverage):
             return {
-                "scanned_messages": 0,
-                "channels_considered": int(coverage.get("channels_total", 0) or 0),
-                "channels_touched": 0,
-                "channels_fully_scanned": int(coverage.get("channels_fully_scanned", 0) or 0),
-                "messages_indexed": int(coverage.get("messages_indexed", 0) or 0),
-                "passes": 0,
+                "scanned_messages": 0, "channels_considered": coverage["channels_total"],
+                "channels_touched": 0, "channels_fully_scanned": coverage["channels_fully_scanned"],
+                "messages_indexed": coverage["messages_indexed"], "passes": 0,
             }
         return await run_socialintel_backfill(
             guild,
-            message_budget=message_budget or SOCIALINTEL_COMMAND_MAX_BACKFILL_MESSAGES,
-            time_budget_seconds=time_budget_seconds or SOCIALINTEL_COMMAND_MAX_BACKFILL_SECONDS,
+            message_budget=SOCIALINTEL_COMMAND_MAX_BACKFILL_MESSAGES if message_budget is None else message_budget,
+            time_budget_seconds=SOCIALINTEL_COMMAND_MAX_BACKFILL_SECONDS if time_budget_seconds is None else time_budget_seconds,
         )
 
 
@@ -15245,56 +15033,47 @@ async def on_ready() -> None:
     if DISCORD_ENABLE_PRESENCE_INTENT:
         for guild in bot.guilds:
             try:
-                refresh_altfinder_member_directory(guild)
-                refresh_socialintel_member_directory(guild)
+                _refresh_profiles(guild, social=False)
+                _refresh_profiles(guild, social=True)
             except Exception as error:
                 print(f"[ALTFINDER PRESENCE BOOTSTRAP ERROR] guild={guild.id} error={error}")
 
 
 @bot.event
 async def on_member_join(member: discord.Member) -> None:
+    AICRUSH_ALIAS_CACHE.pop(member.guild.id, None)
     try:
         await send_welcome_concierge(member)
     except Exception as error:
         print(f"[WELCOME CONCIERGE ERROR] {error}")
 
 
+def _update_member_profiles(member: discord.Member, *, presence_event: bool) -> None:
+    if member.bot:
+        return
+    guild_id = member.guild.id
+    for state, dirty, invalidate in (
+        (get_guild_altfinder_state, _mark_altfinder_dirty, _altfinder_invalidate_guild_cache),
+        (get_guild_socialintel_state, _mark_socialintel_dirty, _socialintel_invalidate_guild_cache),
+    ):
+        try:
+            _sync_member(state(guild_id), member, presence_event=presence_event)
+            dirty()
+            invalidate(guild_id)
+        except Exception as error:
+            print(f"[MEMBER SYNC ERROR] index={state.__name__} guild={guild_id} user={member.id} error={error}")
+
+
 @bot.event
 async def on_member_update(before: discord.Member, after: discord.Member) -> None:
-    if after.bot:
-        return
-    try:
-        guild_state = get_guild_altfinder_state(after.guild.id)
-        row = _altfinder_get_user_row(guild_state, after.id)
-        _altfinder_apply_user_snapshot(row, after)
-        _altfinder_sync_presence_snapshot(row, after, increment_history=False)
-        _mark_altfinder_dirty()
-        _altfinder_invalidate_guild_cache(after.guild.id)
-    except Exception as error:
-        print(f"[ALTFINDER MEMBER UPDATE ERROR] guild={after.guild.id} user={after.id} error={error}")
-    try:
-        guild_state = get_guild_socialintel_state(after.guild.id)
-        row = _altfinder_get_user_row(guild_state, after.id)
-        _altfinder_apply_user_snapshot(row, after)
-        _altfinder_sync_presence_snapshot(row, after, increment_history=False)
-        _mark_socialintel_dirty()
-        _socialintel_invalidate_guild_cache(after.guild.id)
-    except Exception as error:
-        print(f"[SOCIALINTEL MEMBER UPDATE ERROR] guild={after.guild.id} user={after.id} error={error}")
+    if (before.name, before.display_name) != (after.name, after.display_name):
+        AICRUSH_ALIAS_CACHE.pop(after.guild.id, None)
+    _update_member_profiles(after, presence_event=False)
 
 
 @bot.event
 async def on_presence_update(before: discord.Member, after: discord.Member) -> None:
-    if after.bot:
-        return
-    try:
-        record_altfinder_presence(after)
-    except Exception as error:
-        print(f"[ALTFINDER PRESENCE ERROR] guild={after.guild.id} user={after.id} error={error}")
-    try:
-        record_socialintel_presence(after)
-    except Exception as error:
-        print(f"[SOCIALINTEL PRESENCE ERROR] guild={after.guild.id} user={after.id} error={error}")
+    _update_member_profiles(after, presence_event=True)
 
 
 @bot.event
@@ -19144,24 +18923,8 @@ async def aicrush_command(ctx: commands.Context, member: discord.Member) -> None
 
     cache_key = (ctx.guild.id, member.id)
     now = time.monotonic()
-    guild_aicrush_state = get_guild_aicrush_state(ctx.guild.id)
-    channels_state = guild_aicrush_state.get("channels", {})
-    fully_scanned = 0
-    channels_total = len(channels_state) if isinstance(channels_state, dict) else 0
-    if isinstance(channels_state, dict):
-        fully_scanned = sum(
-            1
-            for row in channels_state.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_aicrush_state.get("meta", {})
-    last_backfill_ts = float(meta.get("last_backfill_ts", 0.0) or 0.0) if isinstance(meta, dict) else 0.0
-    cache_allowed = (
-        channels_total > 0
-        and fully_scanned >= channels_total
-        and last_backfill_ts > 0
-        and (time.time() - last_backfill_ts) <= AICRUSH_STATE_STALE_SECONDS
-    )
+    coverage = _scan_coverage(get_guild_aicrush_state(ctx.guild.id))
+    cache_allowed = _completed_scan(coverage) and time.time() - coverage["last_backfill_ts"] <= AICRUSH_STATE_STALE_SECONDS
     cached = AICRUSH_RESULT_CACHE.get(cache_key)
     if cache_allowed and cached and now - cached[0] < AICRUSH_CACHE_SECONDS:
         await send_chunked(ctx, cached[1] + "\n\n_(Cached result to avoid rate limits)_")
@@ -19310,19 +19073,7 @@ async def altfinder_command(ctx: commands.Context, member: discord.Member) -> No
         return
 
     cache_key = (ctx.guild.id, member.id)
-    guild_altfinder_state = get_guild_altfinder_state(ctx.guild.id)
-    channels_state = guild_altfinder_state.get("channels", {})
-    channels_total = len(channels_state) if isinstance(channels_state, dict) else 0
-    channels_fully_scanned = 0
-    if isinstance(channels_state, dict):
-        channels_fully_scanned = sum(
-            1
-            for row in channels_state.values()
-            if isinstance(row, dict) and bool(row.get("fully_scanned"))
-        )
-    meta = guild_altfinder_state.get("meta", {})
-    last_backfill_ts = float(meta.get("last_backfill_ts", 0.0) or 0.0) if isinstance(meta, dict) else 0.0
-    cache_allowed = channels_total > 0 and channels_fully_scanned >= channels_total and last_backfill_ts > 0
+    cache_allowed = _completed_scan(_scan_coverage(get_guild_altfinder_state(ctx.guild.id)))
     cached = ALTFINDER_RESULT_CACHE[ctx.guild.id].get(cache_key)
     if cache_allowed and cached and time.monotonic() - cached[0] < ALTFINDER_CACHE_SECONDS:
         await send_chunked(ctx, cached[1] + "\n\n_(Cached result after full-history scan)_")

@@ -59,6 +59,40 @@ def slow_aliases(guild, content, author, direct):
 
 
 class IndexProperties(unittest.TestCase):
+    @given(st.sets(st.integers(2, 24), max_size=12), st.sets(st.integers(2, 24), max_size=8))
+    @settings(max_examples=25)
+    def test_former_members_are_limited_to_moderator_reports(self, current, history):
+        guild = Obj(id=5)
+        members = {uid: member(guild, uid) for uid in current | {1}}
+        guild.members, guild.get_member = list(members.values()), members.get
+        with isolated_indexes():
+            for getter in (bot.get_guild_altfinder_state, bot.get_guild_socialintel_state):
+                state = getter(guild.id)
+                for uid in current | history | {1}:
+                    state["users"][str(uid)] = {"message_count": 12}
+            profile = bot.collect_altfinder_context(guild, members[1])
+            social = bot.collect_socialintel_context(guild, members[1])
+            self.assertEqual(set(profile.candidate_rows), current | history)
+            self.assertEqual(set(social.candidate_rows), current)
+            bot.build_socialintel_duo_candidate_pool(guild, members[1], social, 10)
+            self.assertEqual(bot.get_guild_socialintel_state(guild.id)["pairs"], {})
+            social.target_row["active_hours"]["3"] = 1
+            self.assertEqual(profile.target_row["active_hours"], {})
+
+    @given(st.text("abcdef", min_size=4, max_size=12))
+    def test_member_rename_invalidates_the_warm_alias_index(self, nickname):
+        guild = Obj(id=5)
+        before, after = member(guild, 1), member(guild, 1)
+        after.nick = nickname
+        with isolated_indexes():
+            guild.members = [before]
+            bot.get_guild_aicrush_alias_index(guild)
+            guild.members = [after]
+            asyncio.run(bot.on_member_update(before, after))
+            self.assertIn(nickname, bot.get_guild_aicrush_alias_index(guild)["phrase_map"])
+            guild.members = []
+            self.assertFalse(bot.get_guild_aicrush_alias_index(guild)["phrase_map"])
+
     @given(st.lists(st.text("abcde123é. _", min_size=1, max_size=13), min_size=1, max_size=16),
            st.text("abcde123 ", max_size=20), st.sets(st.integers(1, 16)))
     @example(["abcd", "abcd", "abcd", "abcde", "abcdeé", "aabcde", "abcd e"], "aabcdeee", {1})
