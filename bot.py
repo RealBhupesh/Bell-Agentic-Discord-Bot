@@ -9614,17 +9614,14 @@ def stop_argument_session(channel_id: int, user_id: int) -> None:
 
 
 def append_conversation_history(
-    cache: dict[tuple[int, int], list[dict[str, str]]],
-    key: tuple[int, int],
+    cache: dict[Any, list[dict[str, str]]],
+    key: int | tuple[int, int],
     user_prompt: str,
     assistant_reply: str,
 ) -> None:
-    history = cache[key]
-    history.append({"role": "user", "content": user_prompt})
-    history.append({"role": "assistant", "content": assistant_reply})
-    max_entries = max(2, AI_MAX_HISTORY * 2)
-    if len(history) > max_entries:
-        cache[key] = history[-max_entries:]
+    history = cache.setdefault(key, [])
+    history.extend(({"role": "user", "content": user_prompt}, {"role": "assistant", "content": assistant_reply}))
+    del history[:-max(2, AI_MAX_HISTORY * 2)]
 
 
 async def is_reply_to_bot_message(message: discord.Message) -> bool:
@@ -13222,8 +13219,12 @@ async def handle_active_argument_mode_turn(message: discord.Message) -> bool:
             await message.channel.send(friendly_ai_error(error))
             return True
 
+    # A stop or restart while the model was running invalidates this response.
+    if get_argument_session(message.channel.id, message.author.id) is not session:
+        return True
     history.append(f"User: {user_point[:220]}")
     history.append(f"Bell: {reply[:220]}")
+    del history[:-8]
     session["turns"] = int(session.get("turns", 0)) + 1
     session["last_activity"] = time.monotonic()
 
@@ -14274,12 +14275,7 @@ async def request_ai_completion(
 
 
 def append_ai_history(channel_id: int, user_prompt: str, assistant_reply: str) -> None:
-    history = AI_CHAT_CACHE[channel_id]
-    history.append({"role": "user", "content": user_prompt})
-    history.append({"role": "assistant", "content": assistant_reply})
-    max_entries = max(2, AI_MAX_HISTORY * 2)
-    if len(history) > max_entries:
-        AI_CHAT_CACHE[channel_id] = history[-max_entries:]
+    append_conversation_history(AI_CHAT_CACHE, channel_id, user_prompt, assistant_reply)
 
 
 async def collect_vibe_context(
@@ -14290,39 +14286,37 @@ async def collect_vibe_context(
     desired = max(1, target_messages)
     scan_limit = min(max(desired * 12, desired + 160), 7000)
 
-    user_messages: list[str] = []
-    replies_received: list[str] = []
-    target_message_ids: set[int] = set()
-
-    async for msg in channel.history(limit=scan_limit, oldest_first=True):
+    # Discord interprets oldest_first=True without a cutoff as the start of
+    # the channel. Fetch the newest page, then reconstruct replies in time order.
+    rows = []
+    targets = set()
+    async for msg in channel.history(limit=scan_limit, oldest_first=False):
         if msg.author.bot:
             continue
-        content = msg.clean_content.strip()
-        if not content:
+        text = msg.clean_content.strip()[:420]
+        if not text:
             continue
-        content = content[:420]
+        own = msg.author.id == user_id
+        if own:
+            targets.add(msg.id)
+        reply = msg.reference.message_id if msg.reference else None
+        mentioned = not own and any(member.id == user_id for member in msg.mentions)
+        if own or reply or mentioned:
+            rows.append((own, text, reply, mentioned))
 
-        if msg.author.id == user_id:
-            user_messages.append(content)
-            target_message_ids.add(msg.id)
-            continue
-
-        is_reply_to_target = False
-        if msg.reference and msg.reference.message_id in target_message_ids:
-            is_reply_to_target = True
-        elif any(getattr(m, "id", None) == user_id for m in msg.mentions):
-            is_reply_to_target = True
-
-        if is_reply_to_target:
-            replies_received.append(content)
-
-    user_messages = user_messages[-desired:]
+    messages, replies = [], []
+    for own, text, reply, mentioned in reversed(rows):
+        if own:
+            messages.append(text)
+        elif reply in targets or mentioned:
+            replies.append(text)
     max_replies = min(max(desired, 30), desired * 2)
-    replies_received = replies_received[-max_replies:]
-    return user_messages, replies_received
+    return messages[-desired:], replies[-max_replies:]
 
 
 def trim_context_lines(source: list[str], max_lines: int, max_chars: int) -> list[str]:
+    if max_lines <= 0 or max_chars <= 0:
+        return []
     selected: list[str] = []
     total = 0
     for raw in reversed(source[-max_lines:]):
