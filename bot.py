@@ -15,7 +15,7 @@ import copy
 import unicodedata
 import difflib
 from typing import Any, Callable, Literal
-from functools import wraps
+from functools import lru_cache, wraps
 from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from collections import Counter, OrderedDict, defaultdict, deque
@@ -653,13 +653,9 @@ CAPABILITY_INTENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bhelp me (?:with|in)\b", re.IGNORECASE),
     re.compile(r"\bhow (?:do|to) (?:i|we)\b", re.IGNORECASE),
 )
-CAPABILITIES_OVERRIDES_CACHE: dict[str, Any] | None = None
-CAPABILITIES_OVERRIDES_CACHE_TS = 0.0
-CAPABILITIES_OVERRIDES_CACHE_MTIME = 0.0
-CAPABILITIES_CATALOG_CACHE: dict[str, Any] | None = None
-CAPABILITIES_CATALOG_CACHE_TS = 0.0
-CAPABILITIES_CATALOG_CACHE_MTIME = 0.0
 CAPABILITIES_CACHE_TTL_SECONDS = 600.0
+
+
 SPOTIFY_CLIENT = None
 FFMPEG_EXECUTABLE: str | None = None
 INDIAN_VEG_MEALS_CACHE: list[dict[str, str]] = []
@@ -1089,78 +1085,77 @@ def _default_capabilities_catalog_payload() -> dict[str, Any]:
     }
 
 
-def _sanitize_capabilities_overrides_payload(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        payload = {}
-    base = _default_capabilities_overrides_payload()
-    result: dict[str, Any] = {
-        "schema_version": int(payload.get("schema_version", base["schema_version"]) or base["schema_version"]),
+def _clean_strings(values: object, *, lower: bool = False) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    items = (str(item).strip() for item in values)
+    return [item.lower() if lower else item for item in items if item]
+
+
+def _capability_fields(row: dict, catalog: bool) -> dict:
+    domain = str(row.get("domain", "utility")).strip().lower()
+    examples = _clean_strings(row.get("examples"))
+    triggers = _clean_strings(row.get("nl_triggers"), lower=True)
+    width = 140 if catalog else 120
+    return {
+        "domain": domain if domain in CAPABILITY_DOMAINS else "utility",
+        "summary": str(row.get("summary", "")).strip()[:280],
+        "mod_only": bool(row.get("mod_only", False)),
+        "examples": [item[:width] for item in examples[:6 if catalog else 5]],
+        "nl_triggers": [item[:50] for item in triggers[:12 if catalog else 10]],
+    }
+
+
+def _sanitize_capabilities(payload: Any, *, catalog: bool) -> dict[str, Any]:
+    source = payload if isinstance(payload, dict) else {}
+    result = {
+        "schema_version": max(1, int(_finite_number(source.get("schema_version"), 1))),
         "commands": {},
         "system_capabilities": [],
     }
-    raw_commands = payload.get("commands")
-    if not isinstance(raw_commands, dict):
-        raw_commands = {}
-    for cmd_name, row in raw_commands.items():
-        if not isinstance(row, dict):
+    if catalog:
+        result["generated_at"] = _finite_number(source.get("generated_at"))
+    commands_raw = source.get("commands")
+    for raw_name, row in (commands_raw.items() if isinstance(commands_raw, dict) else ()):
+        name = str(raw_name).strip().lower()
+        if not name or not isinstance(row, dict):
             continue
-        name = str(cmd_name).strip().lower()
-        if not name:
-            continue
-        domain = str(row.get("domain", "utility")).strip().lower()
-        if domain not in CAPABILITY_DOMAINS:
-            domain = "utility"
-        examples = row.get("examples", [])
-        if not isinstance(examples, list):
-            examples = []
-        triggers = row.get("nl_triggers", [])
-        if not isinstance(triggers, list):
-            triggers = []
-        result["commands"][name] = {
-            "domain": domain,
-            "summary": str(row.get("summary", "")).strip()[:280],
-            "mod_only": bool(row.get("mod_only", False)),
-            "examples": [str(item).strip()[:120] for item in examples if str(item).strip()][:5],
-            "nl_triggers": [str(item).strip().lower()[:50] for item in triggers if str(item).strip()][:10],
-        }
-    raw_system = payload.get("system_capabilities")
-    if not isinstance(raw_system, list):
-        raw_system = []
-    for row in raw_system:
-        if not isinstance(row, dict):
-            continue
-        capability_id = str(row.get("id", "")).strip().lower()
-        if not capability_id:
-            continue
-        domain = str(row.get("domain", "utility")).strip().lower()
-        if domain not in CAPABILITY_DOMAINS:
-            domain = "utility"
-        examples = row.get("examples", [])
-        if not isinstance(examples, list):
-            examples = []
-        triggers = row.get("nl_triggers", [])
-        if not isinstance(triggers, list):
-            triggers = []
-        result["system_capabilities"].append(
-            {
-                "id": capability_id,
-                "domain": domain,
-                "summary": str(row.get("summary", "")).strip()[:280],
-                "mod_only": bool(row.get("mod_only", False)),
-                "examples": [str(item).strip()[:120] for item in examples if str(item).strip()][:5],
-                "nl_triggers": [str(item).strip().lower()[:50] for item in triggers if str(item).strip()][:10],
-            }
-        )
-    if not result["commands"] and not result["system_capabilities"]:
-        return base
+        fields = _capability_fields(row, catalog)
+        if catalog:
+            hints = _clean_strings(row.get("permission_hints"), lower=True)
+            fields.update(
+                name=name, aliases=sorted(set(_clean_strings(row.get("aliases"), lower=True)))[:10],
+                usage=str(row.get("usage", f"{PREFIX}{name}")).strip()[:180],
+                signature=str(row.get("signature", "")).strip()[:160],
+                hidden=bool(row.get("hidden", False)),
+                command_type=str(row.get("command_type", "prefix")).strip().lower()[:20],
+                permission_hints=[item[:30] for item in hints[:8]],
+            )
+        else:
+            # An override containing only a summary must inherit the discovered access and category.
+            for key in ("domain", "mod_only"):
+                if key not in row:
+                    fields.pop(key)
+        result["commands"][name] = fields
+    system = source.get("system_capabilities")
+    for row in system if isinstance(system, list) else ():
+        if isinstance(row, dict) and (name := str(row.get("id", "")).strip().lower()):
+            result["system_capabilities"].append({"id": name, **_capability_fields(row, catalog)})
+    if not catalog and not result["commands"] and not result["system_capabilities"]:
+        return _default_capabilities_overrides_payload()
     return result
 
 
-def _safe_file_mtime(path: Path) -> float:
+def _sanitize_capabilities_overrides_payload(payload: Any) -> dict[str, Any]:
+    return _sanitize_capabilities(payload, catalog=False)
+
+
+def _file_revision(path: Path) -> tuple[int, int, int] | None:
     try:
-        return float(path.stat().st_mtime)
+        stat = path.stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
     except OSError:
-        return 0.0
+        return None
 
 
 def _json_backup_path(path: Path) -> Path:
@@ -11480,7 +11475,15 @@ BUSINESS_HELP_INTENT_TERMS: tuple[str, ...] = (
 
 
 def _help_tokenize(text: str) -> list[str]:
-    return [tok.lower() for tok in WORD_PATTERN.findall(text.lower()) if len(tok) >= 2]
+    return [tok for tok in WORD_PATTERN.findall(text.lower()) if len(tok) >= 2]
+
+
+def _asks_for_help(text: str, domains: tuple[str, ...], intents: tuple[str, ...]) -> bool:
+    return any(term in text for term in domains) and (
+        any(term in text for term in intents)
+        or bool(re.search(r"^(what(?:'s| is| are)|tell me about)\b", text))
+        or (text.endswith("?") and bool(re.search(r"\b(how|what|why|when|where|can|should)\b", text)))
+    )
 
 
 def parse_business_help_query(text: str) -> str | None:
@@ -11497,81 +11500,71 @@ def parse_business_help_query(text: str) -> str | None:
     if re.match(r"^sellproperty\s+[a-z0-9._-]+\s+\d+\b", normalized):
         return None
 
-    has_domain = any(term in normalized for term in BUSINESS_HELP_QUERY_TERMS)
-    has_intent = any(term in normalized for term in BUSINESS_HELP_INTENT_TERMS)
-    asks_explanatory_what = bool(
-        re.search(r"^(what(?:'s| is| are)|tell me about)\b", normalized)
-    )
-    asks_personal_status = bool(re.search(r"\bwhat(?:'s| is)?\s+my\b", normalized))
-    asks_question = normalized.endswith("?")
-    question_has_help_cue = bool(
-        re.search(r"\b(how|what|why|when|where|can|should)\b", normalized)
-    )
-    if not has_domain:
+    if re.search(r"\bwhat(?:'s| is)?\s+my\b", normalized):
         return None
-    if asks_personal_status:
-        return None
-    if has_intent or asks_explanatory_what or (asks_question and question_has_help_cue):
-        return normalized
-    return None
+    return normalized if _asks_for_help(normalized, BUSINESS_HELP_QUERY_TERMS, BUSINESS_HELP_INTENT_TERMS) else None
+
+
+def _index_guide(chunks: list[dict[str, object]]) -> dict:
+    index = {}
+    for chunk in chunks:
+        keywords = {}
+        for raw in chunk["keywords"]:
+            word = raw.lower().strip()
+            if word:
+                keywords[word] = set(_help_tokenize(word)) if " " in word else None
+        terms = set(_help_tokenize(f"{chunk['title']} {chunk['content']}"))
+        index[chunk["id"]] = (chunk, terms, keywords)
+    return index
+
+
+def _guide_chunks(query: str, limit: int, *, business: bool) -> list[dict[str, object]]:
+    text = " ".join(query.lower().split())
+    tokens = set(_help_tokenize(text))
+    index = _BUSINESS_GUIDE if business else _GENERAL_GUIDE
+    scores = {}
+    for key, (_, terms, keywords) in index.items():
+        score = 0.0
+        for word, parts in keywords.items():
+            if parts is not None:
+                if word in text:
+                    score += 6.0 if business else 4.2
+                if business and parts and parts <= tokens:
+                    score += 3.0
+            elif word in tokens or (not business and word in text):
+                score += 2.5 if business else 2.2
+        overlap = len(tokens & terms)
+        score += min(6.0, overlap * 0.8) if business else min(5.0, overlap * 0.7)
+        if key == "quickstart":
+            if tokens & {"start", "begin", "new", "first"}:
+                score += 8.0
+            if tokens & {"game", "economy", "business"}:
+                score += 2.0
+        elif key == "bot-start" and tokens & {"start", "begin", "help", "commands"}:
+            score += 5.0
+        elif key == "business" and tokens & {"business", "economy", "stock", "loan", "tax", "plot"}:
+            score += 3.0
+        if score > 0:
+            scores[key] = score
+    selected = sorted(scores, key=scores.get, reverse=True)
+    if not selected:
+        selected = ["quickstart"] if business else ["bot-start", "business"]
+    elif business and any(term in text for term in ("start", "begin", "new player")):
+        selected = ["quickstart", *(key for key in selected if key != "quickstart")]
+    return [index[key][0] for key in selected[:max(1, limit)]]
 
 
 def retrieve_business_help_chunks(query: str, *, limit: int = 3) -> list[dict[str, object]]:
-    normalized = " ".join(query.lower().split()).strip()
-    query_tokens = set(_help_tokenize(normalized))
-    ranked: list[tuple[float, dict[str, object]]] = []
+    return _guide_chunks(query, limit, business=True)
 
-    for chunk in BUSINESS_HELP_KB:
-        score = 0.0
-        keywords = chunk.get("keywords", ())
-        if isinstance(keywords, tuple):
-            for keyword in keywords:
-                kw = str(keyword).lower().strip()
-                if not kw:
-                    continue
-                if " " in kw:
-                    if kw in normalized:
-                        score += 6.0
-                    kw_tokens = set(_help_tokenize(kw))
-                    if kw_tokens and kw_tokens.issubset(query_tokens):
-                        score += 3.0
-                elif kw in query_tokens:
-                    score += 2.5
 
-        doc_text = f"{chunk.get('title', '')} {chunk.get('content', '')}"
-        overlap = len(query_tokens.intersection(_help_tokenize(doc_text)))
-        score += min(6.0, overlap * 0.8)
-
-        if str(chunk.get("id")) == "quickstart":
-            if {"start", "begin", "new", "first"}.intersection(query_tokens):
-                score += 8.0
-            if {"game", "economy", "business"}.intersection(query_tokens):
-                score += 2.0
-
-        if score > 0:
-            ranked.append((score, chunk))
-
-    if not ranked:
-        fallback = next((entry for entry in BUSINESS_HELP_KB if entry.get("id") == "quickstart"), None)
-        return [fallback] if fallback else []
-
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    selected = [item[1] for item in ranked[: max(1, limit)]]
-    if str(selected[0].get("id")) != "quickstart" and (
-        "start" in normalized or "begin" in normalized or "new player" in normalized
-    ):
-        quickstart = next((entry for entry in BUSINESS_HELP_KB if entry.get("id") == "quickstart"), None)
-        if quickstart is not None:
-            selected = [quickstart, *selected]
-    deduped: list[dict[str, object]] = []
-    seen_ids: set[str] = set()
-    for entry in selected:
-        entry_id = str(entry.get("id", ""))
-        if entry_id in seen_ids:
-            continue
-        seen_ids.add(entry_id)
-        deduped.append(entry)
-    return deduped[: max(1, limit)]
+def _guide_lines(heading: str, chunks: list[dict[str, object]]) -> list[str]:
+    lines = [heading, ""]
+    for chunk in chunks:
+        title = str(chunk.get("title", "Guide")).strip()
+        content = str(chunk.get("content", "")).strip().replace("{PREFIX}", PREFIX)
+        lines.extend((f"**{title}**", content, ""))
+    return lines
 
 
 def build_business_help_response(query: str, chunks: list[dict[str, object]]) -> str:
@@ -11581,16 +11574,7 @@ def build_business_help_response(query: str, chunks: list[dict[str, object]]) ->
             f"Try `{PREFIX}help` and see the Business Commands section."
         )
 
-    lines = [
-        f"Business guide for: `{query}`",
-        "",
-    ]
-    for chunk in chunks:
-        title = str(chunk.get("title", "Guide")).strip()
-        content = str(chunk.get("content", "")).strip().replace("{PREFIX}", PREFIX)
-        lines.append(f"**{title}**")
-        lines.append(content)
-        lines.append("")
+    lines = _guide_lines(f"Business guide for: `{query}`", chunks)
     lines.append(
         "Ask follow-ups naturally, for example: `bell explain loans`, "
         "`bell how do taxes work`, `bell how to grow faster safely`."
@@ -11607,109 +11591,28 @@ async def send_business_help_query_response(
 
 
 def _sanitize_capabilities_catalog_payload(payload: Any) -> dict[str, Any]:
-    base = _default_capabilities_catalog_payload()
-    if not isinstance(payload, dict):
-        return base
-    commands_raw = payload.get("commands", {})
-    if not isinstance(commands_raw, dict):
-        commands_raw = {}
-    system_raw = payload.get("system_capabilities", [])
-    if not isinstance(system_raw, list):
-        system_raw = []
-    sanitized: dict[str, Any] = {
-        "schema_version": int(payload.get("schema_version", 1) or 1),
-        "generated_at": float(payload.get("generated_at", 0.0) or 0.0),
-        "commands": {},
-        "system_capabilities": [],
-    }
-    for name, row in commands_raw.items():
-        if not isinstance(row, dict):
-            continue
-        cmd_name = str(name).strip().lower()
-        if not cmd_name:
-            continue
-        aliases = row.get("aliases", [])
-        if not isinstance(aliases, list):
-            aliases = []
-        examples = row.get("examples", [])
-        if not isinstance(examples, list):
-            examples = []
-        triggers = row.get("nl_triggers", [])
-        if not isinstance(triggers, list):
-            triggers = []
-        permission_hints = row.get("permission_hints", [])
-        if not isinstance(permission_hints, list):
-            permission_hints = []
-        domain = str(row.get("domain", "utility")).strip().lower()
-        if domain not in CAPABILITY_DOMAINS:
-            domain = "utility"
-        sanitized["commands"][cmd_name] = {
-            "name": cmd_name,
-            "aliases": sorted({str(item).strip().lower() for item in aliases if str(item).strip()})[:10],
-            "domain": domain,
-            "summary": str(row.get("summary", "")).strip()[:280],
-            "mod_only": bool(row.get("mod_only", False)),
-            "examples": [str(item).strip()[:140] for item in examples if str(item).strip()][:6],
-            "nl_triggers": [str(item).strip().lower()[:50] for item in triggers if str(item).strip()][:12],
-            "usage": str(row.get("usage", f"{PREFIX}{cmd_name}")).strip()[:180],
-            "signature": str(row.get("signature", "")).strip()[:160],
-            "hidden": bool(row.get("hidden", False)),
-            "command_type": str(row.get("command_type", "prefix")).strip().lower()[:20],
-            "permission_hints": [str(item).strip().lower()[:30] for item in permission_hints if str(item).strip()][:8],
-        }
-    for row in system_raw:
-        if not isinstance(row, dict):
-            continue
-        capability_id = str(row.get("id", "")).strip().lower()
-        if not capability_id:
-            continue
-        domain = str(row.get("domain", "utility")).strip().lower()
-        if domain not in CAPABILITY_DOMAINS:
-            domain = "utility"
-        examples = row.get("examples", [])
-        if not isinstance(examples, list):
-            examples = []
-        triggers = row.get("nl_triggers", [])
-        if not isinstance(triggers, list):
-            triggers = []
-        sanitized["system_capabilities"].append(
-            {
-                "id": capability_id,
-                "domain": domain,
-                "summary": str(row.get("summary", "")).strip()[:280],
-                "mod_only": bool(row.get("mod_only", False)),
-                "examples": [str(item).strip()[:140] for item in examples if str(item).strip()][:6],
-                "nl_triggers": [str(item).strip().lower()[:50] for item in triggers if str(item).strip()][:12],
-            }
-        )
-    return sanitized
+    return _sanitize_capabilities(payload, catalog=True)
+
+
+@dataclass
+class _CatalogSnapshot:
+    catalog: dict
+    overrides: dict
+    revision: tuple
+    expires: float
+
+
+_CATALOG: _CatalogSnapshot | None = None
 
 
 def load_capabilities_overrides(*, force: bool = False) -> dict[str, Any]:
-    global CAPABILITIES_OVERRIDES_CACHE
-    global CAPABILITIES_OVERRIDES_CACHE_TS
-    global CAPABILITIES_OVERRIDES_CACHE_MTIME
-    ensure_data_files()
-    now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
-    mtime_unchanged = abs(mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) < 1e-6
-    if (
-        not force
-        and CAPABILITIES_OVERRIDES_CACHE is not None
-        and mtime_unchanged
-        and (now - CAPABILITIES_OVERRIDES_CACHE_TS) < CAPABILITIES_CACHE_TTL_SECONDS
-    ):
-        return CAPABILITIES_OVERRIDES_CACHE
+    if not force and _CATALOG and _CATALOG.revision[0] == _file_revision(CAPABILITIES_OVERRIDES_FILE):
+        return _CATALOG.overrides
     raw = read_dict(CAPABILITIES_OVERRIDES_FILE)
-    if raw is None:
-        raw = _default_capabilities_overrides_payload()
-
-
-    payload = _sanitize_capabilities_overrides_payload(raw)
-    CAPABILITIES_OVERRIDES_CACHE = payload
-    CAPABILITIES_OVERRIDES_CACHE_TS = now
-    CAPABILITIES_OVERRIDES_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
-    return payload
+    if raw is None and _CATALOG and CAPABILITIES_OVERRIDES_FILE.exists():
+        # An editor may have truncated the file while saving it.
+        return _CATALOG.overrides
+    return _sanitize_capabilities_overrides_payload(raw)
 
 
 def _capability_domain_from_command(command_name: str, aliases: list[str]) -> str:
@@ -11766,7 +11669,8 @@ def _capability_mod_only_from_command(command: commands.Command, command_name: s
         "case", "override", "modguard", "escalation", "setgenderroles", "genderroles",
         "cleargenderroles", "welcomeconcierge", "setintrochannel", "clearintrochannel",
         "engagementlimits", "engagementhub", "autoloops", "questmode", "engagementtz",
-        "markethalt", "serverinsights", "say", "wipe", "wipestop", "selfwipe",
+        "markethalt", "serverinsights", "say", "wipe", "wipestop", "selfwipe", "funmode", "bizadmin",
+        "driftcheck", "arcreport", "altfinder", "suspect", "suspectshow", "suspectclear",
     }
     if command_name in known_mod_only:
         return True
@@ -11824,7 +11728,7 @@ def _default_capability_summary(command_name: str, domain: str) -> str:
 
 def _discover_capability_commands() -> dict[str, dict[str, Any]]:
     discovered: dict[str, dict[str, Any]] = {}
-    for command in bot.commands:
+    for command in sorted(bot.commands, key=lambda cmd: cmd.name):
         if not isinstance(command, commands.Command):
             continue
         name = str(command.name).strip().lower()
@@ -11872,138 +11776,56 @@ def _merge_capability_commands(
     discovered: dict[str, dict[str, Any]],
     overrides: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
-    override_commands = overrides.get("commands", {})
-    if not isinstance(override_commands, dict):
-        override_commands = {}
-
-    for name, base in discovered.items():
-        row = dict(base)
-        override = override_commands.get(name)
-        if isinstance(override, dict):
-            if "domain" in override:
-                domain = str(override.get("domain", row["domain"])).strip().lower()
-                row["domain"] = domain if domain in CAPABILITY_DOMAINS else row["domain"]
-            if "summary" in override and str(override.get("summary", "")).strip():
-                row["summary"] = str(override.get("summary", "")).strip()[:280]
-            if "mod_only" in override:
-                row["mod_only"] = bool(override.get("mod_only"))
-            override_examples = override.get("examples", [])
-            if isinstance(override_examples, list) and override_examples:
-                row["examples"] = [str(item).strip()[:140] for item in override_examples if str(item).strip()][:6]
-            override_triggers = override.get("nl_triggers", [])
-            if isinstance(override_triggers, list) and override_triggers:
-                row["nl_triggers"] = sorted(
-                    {
-                        *row.get("nl_triggers", []),
-                        *[str(item).strip().lower()[:50] for item in override_triggers if str(item).strip()],
-                    }
-                )[:16]
-        merged[name] = row
-
-    for name, override in override_commands.items():
-        if name in merged or not isinstance(override, dict):
-            continue
-        domain = str(override.get("domain", "utility")).strip().lower()
-        if domain not in CAPABILITY_DOMAINS:
-            domain = "utility"
+    merged = {name: dict(row) for name, row in discovered.items()}
+    for name, changes in overrides["commands"].items():
+        domain = changes.get("domain", "utility")
         usage = f"{PREFIX}{name}"
-        examples = override.get("examples", [])
-        if not isinstance(examples, list):
-            examples = []
-        triggers = override.get("nl_triggers", [])
-        if not isinstance(triggers, list):
-            triggers = []
-        merged[name] = {
-            "name": name,
-            "aliases": [],
-            "domain": domain,
-            "summary": str(override.get("summary", _default_capability_summary(name, domain))).strip()[:280],
-            "mod_only": bool(override.get("mod_only", False)),
-            "examples": [str(item).strip()[:140] for item in examples if str(item).strip()] or [usage],
-            "nl_triggers": [str(item).strip().lower()[:50] for item in triggers if str(item).strip()][:12],
-            "usage": usage,
-            "signature": "",
-            "hidden": False,
-            "command_type": "manual",
-            "permission_hints": ["moderator"] if bool(override.get("mod_only", False)) else [],
-        }
+        row = merged.get(name)
+        if row is None:
+            row = merged[name] = {
+                "name": name, "domain": domain, "aliases": [], "usage": usage, "examples": [usage],
+                "summary": _default_capability_summary(name, domain), "nl_triggers": [],
+                "command_type": "manual", "signature": "", "hidden": False, "mod_only": False,
+                "permission_hints": ["moderator"] if changes.get("mod_only") else [],
+            }
+        if "domain" in changes:
+            row["domain"] = domain
+        row["mod_only"] = row["mod_only"] or changes.get("mod_only", False)
+        for key in ("summary", "examples"):
+            if changes.get(key):
+                row[key] = changes[key]
+        if changes.get("nl_triggers"):
+            row["nl_triggers"] = sorted(set(row["nl_triggers"]).union(changes["nl_triggers"]))[:16]
     return merged
 
 
 def rebuild_capabilities_catalog(*, force_overrides_reload: bool = False) -> dict[str, Any]:
-    global CAPABILITIES_CATALOG_CACHE
-    global CAPABILITIES_CATALOG_CACHE_TS
-    global CAPABILITIES_CATALOG_CACHE_MTIME
+    global _CATALOG
     try:
+        if not CAPABILITIES_OVERRIDES_FILE.exists():
+            ensure_data_files()
+        source_revision = _file_revision(CAPABILITIES_OVERRIDES_FILE)
         overrides = load_capabilities_overrides(force=force_overrides_reload)
-        discovered = _discover_capability_commands()
-        merged_commands = _merge_capability_commands(discovered, overrides)
-        system_caps = overrides.get("system_capabilities", [])
-        if not isinstance(system_caps, list):
-            system_caps = []
-        payload = _sanitize_capabilities_catalog_payload(
-            {
-                "schema_version": 1,
-                "generated_at": time.time(),
-                "commands": merged_commands,
-                "system_capabilities": system_caps,
-            }
-        )
-        try:
-            atomic_write(CAPABILITIES_CATALOG_FILE, json.dumps(payload, indent=2))
-        except OSError as error:
-            print(f"[CAPABILITY CATALOG WRITE ERROR] {error}")
-        CAPABILITIES_CATALOG_CACHE = payload
-        CAPABILITIES_CATALOG_CACHE_TS = time.monotonic()
-        CAPABILITIES_CATALOG_CACHE_MTIME = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
+        payload = _sanitize_capabilities_catalog_payload({
+            "schema_version": 1, "generated_at": time.time(),
+            "commands": _merge_capability_commands(_discover_capability_commands(), overrides),
+            "system_capabilities": overrides["system_capabilities"],
+        })
+        _write_text_atomic(CAPABILITIES_CATALOG_FILE, json.dumps(payload, indent=2))
+        revision = source_revision, _file_revision(CAPABILITIES_CATALOG_FILE)
+        _CATALOG = _CatalogSnapshot(payload, overrides, revision, time.monotonic() + CAPABILITIES_CACHE_TTL_SECONDS)
         return payload
     except Exception as error:
         print(f"[CAPABILITY CATALOG REBUILD ERROR] {error}")
-        fallback = _default_capabilities_catalog_payload()
-        CAPABILITIES_CATALOG_CACHE = fallback
-        CAPABILITIES_CATALOG_CACHE_TS = time.monotonic()
-        return fallback
+        return _CATALOG.catalog if _CATALOG else _default_capabilities_catalog_payload()
 
 
 def get_capabilities_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
-    global CAPABILITIES_CATALOG_CACHE
-    global CAPABILITIES_CATALOG_CACHE_TS
-    global CAPABILITIES_CATALOG_CACHE_MTIME
-    ensure_data_files()
-    now = time.monotonic()
-    mtime = _safe_file_mtime(CAPABILITIES_CATALOG_FILE)
-    mtime_unchanged = abs(mtime - CAPABILITIES_CATALOG_CACHE_MTIME) < 1e-6
-    cache_fresh = (
-        CAPABILITIES_CATALOG_CACHE is not None
-        and mtime_unchanged
-        and (now - CAPABILITIES_CATALOG_CACHE_TS) < CAPABILITIES_CACHE_TTL_SECONDS
-    )
-    if not force_refresh and cache_fresh:
-        return CAPABILITIES_CATALOG_CACHE
-
-    overrides_mtime = _safe_file_mtime(CAPABILITIES_OVERRIDES_FILE)
-    should_rebuild = (
-        force_refresh
-        or CAPABILITIES_CATALOG_CACHE is None
-        or not mtime_unchanged
-        or abs(overrides_mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) > 1e-6
-    )
-    if should_rebuild:
-        return rebuild_capabilities_catalog(
-            force_overrides_reload=(abs(overrides_mtime - CAPABILITIES_OVERRIDES_CACHE_MTIME) > 1e-6)
-        )
-
-    try:
-        payload = json.loads(CAPABILITIES_CATALOG_FILE.read_text(encoding="utf-8"))
-        sanitized = _sanitize_capabilities_catalog_payload(payload)
-        CAPABILITIES_CATALOG_CACHE = sanitized
-        CAPABILITIES_CATALOG_CACHE_TS = now
-        CAPABILITIES_CATALOG_CACHE_MTIME = mtime
-        return sanitized
-    except (json.JSONDecodeError, OSError) as error:
-        print(f"[CAPABILITY CATALOG LOAD ERROR] {error}")
-        return rebuild_capabilities_catalog(force_overrides_reload=True)
+    if not force_refresh and _CATALOG and time.monotonic() < _CATALOG.expires:
+        revision = _file_revision(CAPABILITIES_OVERRIDES_FILE), _file_revision(CAPABILITIES_CATALOG_FILE)
+        if revision == _CATALOG.revision:
+            return _CATALOG.catalog
+    return rebuild_capabilities_catalog(force_overrides_reload=True)
 
 
 def parse_capability_query(text: str, catalog: dict[str, Any]) -> dict[str, Any] | None:
@@ -12050,63 +11872,45 @@ def parse_capability_query(text: str, catalog: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _capability_score_command(
-    entry: dict[str, Any],
-    query: dict[str, Any],
-) -> float:
-    score = 0.0
-    tokens: set[str] = query["tokens"]
-    query_text = str(query.get("query", ""))
-    domain_focus: str | None = query["domain_focus"]
-    command_hits: set[str] = set(query["command_hits"])
-    name = str(entry.get("name", "")).lower()
-    aliases = {str(item).lower() for item in entry.get("aliases", [])}
-    domain = str(entry.get("domain", "utility")).lower()
-    triggers = {str(item).lower() for item in entry.get("nl_triggers", [])}
-    summary_tokens = set(_help_tokenize(str(entry.get("summary", ""))))
-    entry_tokens = {name, *aliases, *triggers, domain, *summary_tokens}
-
-    if name in command_hits:
-        score += 8.0
-    elif aliases.intersection(command_hits):
-        score += 6.0
-    overlap = len(tokens.intersection(entry_tokens))
-    score += min(9.0, overlap * 0.9)
-    for trigger in triggers:
-        if " " in trigger and trigger and trigger in query_text:
-            score += 2.2
-    if domain_focus is not None:
-        if domain == domain_focus:
-            score += 3.5
-        else:
-            score -= 0.8
-    if bool(entry.get("hidden", False)):
-        score -= 1.5
-    return score
+@lru_cache(maxsize=512)
+def _catalog_terms(summary: str, domain: str, name: str, aliases: tuple, triggers: tuple) -> frozenset[str]:
+    # Only static catalog entries are cached, never a user's query.
+    return frozenset((domain, name, *aliases, *triggers, *_help_tokenize(summary)))
 
 
-def _capability_score_system(
-    entry: dict[str, Any],
-    query: dict[str, Any],
-) -> float:
-    score = 0.0
-    tokens: set[str] = query["tokens"]
-    query_text = str(query.get("query", ""))
-    domain_focus: str | None = query["domain_focus"]
-    domain = str(entry.get("domain", "utility")).lower()
-    summary_tokens = set(_help_tokenize(str(entry.get("summary", ""))))
-    triggers = {str(item).lower() for item in entry.get("nl_triggers", [])}
-    overlap = len(tokens.intersection({domain, *summary_tokens, *triggers}))
-    score += min(8.0, overlap * 1.0)
-    for trigger in triggers:
-        if " " in trigger and trigger and trigger in query_text:
-            score += 2.0
-    if domain_focus is not None:
-        if domain == domain_focus:
-            score += 3.0
-        else:
-            score -= 0.6
-    return score
+def _rank_capabilities(entries, query: dict[str, Any], *, system: bool = False) -> list[dict]:
+    focus = query.get("domain_focus")
+    hits = set(query["command_hits"])
+    ranked = []
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        domain = row["domain"]
+        name = row.get("name", "")
+        aliases = tuple(row.get("aliases", ()))
+        triggers = tuple(row["nl_triggers"])
+        terms = _catalog_terms(row["summary"], domain, name, aliases, triggers)
+        overlap = len(query["tokens"] & terms)
+        score = min(8, overlap) if system else min(9.0, overlap * 0.9)
+        if not system:
+            if name in hits:
+                score += 8.0
+            elif not hits.isdisjoint(aliases):
+                score += 6.0
+            if row.get("hidden"):
+                score -= 1.5
+        for trigger in set(triggers):
+            if " " in trigger and trigger in query["query"]:
+                score += 2.0 if system else 2.2
+        if focus is not None:
+            if focus == domain:
+                score += 3.0 if system else 3.5
+            else:
+                score -= 0.6 if system else 0.8
+        if score > 0:
+            ranked.append((score, row))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [row for _, row in ranked]
 
 
 def build_capability_query_response(
@@ -12125,23 +11929,8 @@ def build_capability_query_response(
     if not isinstance(system_raw, list):
         system_raw = []
 
-    scored_commands: list[tuple[float, dict[str, Any]]] = []
-    for row in commands_raw.values():
-        if not isinstance(row, dict):
-            continue
-        score = _capability_score_command(row, query)
-        if score > 0:
-            scored_commands.append((score, row))
-    scored_commands.sort(key=lambda item: item[0], reverse=True)
-
-    scored_system: list[tuple[float, dict[str, Any]]] = []
-    for row in system_raw:
-        if not isinstance(row, dict):
-            continue
-        score = _capability_score_system(row, query)
-        if score > 0:
-            scored_system.append((score, row))
-    scored_system.sort(key=lambda item: item[0], reverse=True)
+    scored_commands = _rank_capabilities(commands_raw.values(), query)
+    scored_system = _rank_capabilities(system_raw, query, system=True)
 
     domain_focus = query.get("domain_focus")
     title = "Bell Capabilities"
@@ -12151,7 +11940,7 @@ def build_capability_query_response(
     lines = [f"**{title}**"]
     if scored_system:
         lines.append("")
-        for _, row in scored_system[:2]:
+        for row in scored_system[:2]:
             if bool(row.get("mod_only", False)) and not requester_is_mod:
                 lines.append("- Moderator-only capability available. Ask a moderator for command-level details.")
                 continue
@@ -12168,7 +11957,7 @@ def build_capability_query_response(
 
     visible_recommendations = 0
     redacted_count = 0
-    for _, row in recommended:
+    for row in recommended:
         name = str(row.get("name", "")).strip()
         usage = str(row.get("usage", f"{PREFIX}{name}")).strip()
         summary = str(row.get("summary", "")).strip()
@@ -12196,29 +11985,19 @@ def build_capability_query_response(
         if visible_recommendations >= 6:
             break
 
-    command_hits = query.get("command_hits", [])
-    best_next: dict[str, Any] | None = None
-    if isinstance(command_hits, list) and command_hits:
-        hit_set = {str(item).strip().lower() for item in command_hits}
-        for _, row in scored_commands:
-            if str(row.get("name", "")).lower() in hit_set:
-                best_next = row
-                break
-    if best_next is None and scored_commands:
-        best_next = scored_commands[0][1]
-
-    if isinstance(best_next, dict):
-        mod_only = bool(best_next.get("mod_only", False))
-        lines.append("")
-        if mod_only and not requester_is_mod:
-            lines.append("Best next step: ask a moderator to run the relevant moderation command.")
-        else:
-            usage = str(best_next.get("usage", "")).strip()
-            if usage:
-                lines.append(f"Best next command: `{usage}`")
-            permission_hints = best_next.get("permission_hints", [])
-            if isinstance(permission_hints, list) and permission_hints:
-                lines.append(f"Permission note: `{', '.join(str(item) for item in permission_hints[:4])}`")
+    hits = set(query["command_hits"])
+    best_next = next((row for row in scored_commands if row["name"] in hits), scored_commands[0])
+    mod_only = bool(best_next.get("mod_only", False))
+    lines.append("")
+    if mod_only and not requester_is_mod:
+        lines.append("Best next step: ask a moderator to run the relevant moderation command.")
+    else:
+        usage = str(best_next.get("usage", "")).strip()
+        if usage:
+            lines.append(f"Best next command: `{usage}`")
+        permission_hints = best_next.get("permission_hints", [])
+        if isinstance(permission_hints, list) and permission_hints:
+            lines.append(f"Permission note: `{', '.join(str(item) for item in permission_hints[:4])}`")
 
     lines.append("")
     lines.append(
@@ -12228,30 +12007,21 @@ def build_capability_query_response(
     return "\n".join(lines)
 
 
-async def send_capability_query_response(
-    target: discord.abc.Messageable,
-    text: str,
-    *,
-    requester_is_mod: bool,
-) -> bool:
+async def _answer_capability_question(message: discord.Message, text: str) -> bool:
+    # All accepted intent patterns contain one of these terms. Skip disk access for ordinary chat.
+    if not re.search(r"\b(?:what|how|which|help|use|commands?|cmd|do|capabilit(?:y|ies))\b", text, re.I):
+        return False
     try:
         catalog = get_capabilities_catalog()
+        query = parse_capability_query(text, catalog)
     except Exception as error:
-        print(f"[CAPABILITY CATALOG ACCESS ERROR] {error}")
+        print(f"[CAPABILITY ROUTER ERROR] {error}")
         return False
-    commands_raw = catalog.get("commands", {})
-    if not isinstance(commands_raw, dict) or not commands_raw:
-        print("[CAPABILITY CATALOG RECOVERY] Missing or empty catalog, falling back to guide handler.")
+    if query is None or not catalog.get("commands"):
         return False
-    query = parse_capability_query(text, catalog)
-    if query is None:
-        return False
-    response = build_capability_query_response(
-        query,
-        catalog,
-        requester_is_mod=requester_is_mod,
-    )
-    await send_chunked(target, response)
+    if await enforce_fun_rate_limit_message(message):
+        response = build_capability_query_response(query, catalog, requester_is_mod=is_moderator(message.author))
+        await send_chunked(message.channel, response)
     return True
 
 
@@ -12486,81 +12256,23 @@ def parse_general_guide_query(text: str) -> str | None:
     if normalized in {"help", "commands", "what can you do", "show commands"}:
         return normalized
 
-    asks_explanatory_what = bool(
-        re.search(r"^(what(?:'s| is| are)|tell me about)\b", normalized)
-    )
     asks_personal_status = bool(
         re.search(
             r"\b(what(?:'s| is)?|show|check|get)\s+my\b.*\b(rank|leaderboard|streak|daily|quest|balance|portfolio|networth|debt|tax)\b",
             normalized,
         )
     )
-    asks_question = normalized.endswith("?")
-    question_has_help_cue = bool(
-        re.search(r"\b(how|what|why|when|where|can|should)\b", normalized)
-    )
-    has_intent = any(term in normalized for term in BOT_GUIDE_INTENT_TERMS)
-    has_domain = any(term in normalized for term in BOT_GUIDE_DOMAIN_TERMS)
     if asks_personal_status:
         return None
-    if has_domain and (
-        has_intent or asks_explanatory_what or (asks_question and question_has_help_cue)
-    ):
-        return normalized
-    return None
+    return normalized if _asks_for_help(normalized, BOT_GUIDE_DOMAIN_TERMS, BOT_GUIDE_INTENT_TERMS) else None
+
+
+_BUSINESS_GUIDE = _index_guide(BUSINESS_HELP_KB)
+_GENERAL_GUIDE = _index_guide(BOT_GUIDE_KB)
 
 
 def retrieve_general_guide_chunks(query: str, *, limit: int = 3) -> list[dict[str, object]]:
-    normalized = " ".join(query.lower().split()).strip()
-    query_tokens = set(_help_tokenize(normalized))
-    ranked: list[tuple[float, dict[str, object]]] = []
-
-    for chunk in BOT_GUIDE_KB:
-        score = 0.0
-        keywords = chunk.get("keywords", ())
-        if isinstance(keywords, tuple):
-            for keyword in keywords:
-                kw = str(keyword).lower().strip()
-                if not kw:
-                    continue
-                if " " in kw:
-                    if kw in normalized:
-                        score += 4.2
-                elif kw in query_tokens or kw in normalized:
-                    score += 2.2
-        doc_text = f"{chunk.get('title', '')} {chunk.get('content', '')}"
-        overlap = len(query_tokens.intersection(_help_tokenize(doc_text)))
-        score += min(5.0, overlap * 0.7)
-
-        if str(chunk.get("id")) == "bot-start":
-            if {"start", "begin", "help", "commands"}.intersection(query_tokens):
-                score += 5.0
-        if str(chunk.get("id")) == "business":
-            if {"business", "economy", "stock", "loan", "tax", "plot"}.intersection(query_tokens):
-                score += 3.0
-
-        if score > 0:
-            ranked.append((score, chunk))
-
-    if not ranked:
-        default_chunks: list[dict[str, object]] = []
-        for wanted in ("bot-start", "business"):
-            found = next((entry for entry in BOT_GUIDE_KB if entry.get("id") == wanted), None)
-            if found is not None:
-                default_chunks.append(found)
-        return default_chunks[: max(1, limit)]
-
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    selected = [item[1] for item in ranked[: max(1, limit)]]
-    deduped: list[dict[str, object]] = []
-    seen_ids: set[str] = set()
-    for entry in selected:
-        entry_id = str(entry.get("id", ""))
-        if entry_id in seen_ids:
-            continue
-        seen_ids.add(entry_id)
-        deduped.append(entry)
-    return deduped
+    return _guide_chunks(query, limit, business=False)
 
 
 def build_general_guide_response(query: str, chunks: list[dict[str, object]]) -> str:
@@ -12570,13 +12282,7 @@ def build_general_guide_response(query: str, chunks: list[dict[str, object]]) ->
             f"or ask `bell how do I start the game`."
         )
 
-    lines = [f"Guide for: `{query}`", ""]
-    for chunk in chunks:
-        title = str(chunk.get("title", "Guide")).strip()
-        content = str(chunk.get("content", "")).strip().replace("{PREFIX}", PREFIX)
-        lines.append(f"**{title}**")
-        lines.append(content)
-        lines.append("")
+    lines = _guide_lines(f"Guide for: `{query}`", chunks)
     lines.append(
         "Ask follow-ups naturally, for example: `bell how does automod work`, "
         "`bell explain music setup`, `bell explain business loans`."
@@ -12844,21 +12550,8 @@ async def handle_conversational_request(message: discord.Message) -> bool:
     except Exception as error:
         print(f"[BUSINESS CONVERSATIONAL ERROR] {error}")
 
-    capability_query_detected = False
-    try:
-        capability_catalog = get_capabilities_catalog()
-        capability_query_detected = parse_capability_query(text, capability_catalog) is not None
-    except Exception as error:
-        print(f"[CAPABILITY ROUTER ERROR] {error}")
-    if capability_query_detected:
-        if not await enforce_fun_rate_limit_message(message):
-            return True
-        if await send_capability_query_response(
-            message.channel,
-            text,
-            requester_is_mod=is_moderator(message.author),
-        ):
-            return True
+    if await _answer_capability_question(message, text):
+        return True
 
     general_guide_query = parse_general_guide_query(text)
     if general_guide_query is not None:
