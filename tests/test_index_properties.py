@@ -59,6 +59,26 @@ def slow_aliases(guild, content, author, direct):
 
 
 class IndexProperties(unittest.TestCase):
+    @given(st.lists(st.integers(0, 100), min_size=1, max_size=35),
+           st.sets(st.integers(1, 35)), st.integers(1, 15))
+    @settings(max_examples=35)
+    def test_report_shortlist_matches_full_stable_sort(self, activity, suspects, limit):
+        def profile(count):
+            return {"message_count": count, "samples": ["line"], "active_hours": {"0": 1, "²": 1}}
+
+        target = profile(80)
+        ctx = bot.AltFinderContext(target, bot._altfinder_user_metrics(target), 80, {},
+                                   {uid: profile(n) for uid, n in enumerate(activity, 1)}, set(), list(suspects))
+        scores = sorted(bot._altfinder_candidate_scores(ctx), reverse=True,
+                        key=lambda row: (row["is_suspect"], row["heuristic_score"],
+                                         row["evidence_density"], row["metadata_similarity"]))
+        shortlist = bot.build_altfinder_candidate_pool(Obj(), Obj(), ctx, limit)
+        expected = scores[:max(limit, bot.ALTFINDER_MAX_RESULTS + 3)]
+        self.assertEqual([r["candidate_id"] for r in shortlist], [r["candidate_id"] for r in expected])
+        for row in shortlist:
+            self.assertEqual(row["common_hours"], [0])
+            self.assertEqual(row["target_texture"], "line")
+
     @given(st.sets(st.integers(2, 24), max_size=12), st.sets(st.integers(2, 24), max_size=8))
     @settings(max_examples=25)
     def test_former_members_are_limited_to_moderator_reports(self, current, history):

@@ -19,6 +19,7 @@ from functools import wraps
 from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from collections import Counter, OrderedDict, defaultdict, deque
+from collections.abc import Iterator
 from datetime import timedelta, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -5919,14 +5920,26 @@ def _altfinder_time_proximity_score(left_ts: float, right_ts: float) -> float:
     return 0.0
 
 
-def _altfinder_counter_common(
-    left: dict[str, int], right: dict[str, int], limit: int
-) -> list[tuple[str, float]]:
-    common: list[tuple[str, float]] = []
-    for key in set(left).intersection(right):
-        common.append((key, float(min(int(left[key]), int(right[key])))))
-    common.sort(key=lambda item: item[1], reverse=True)
-    return common[:limit]
+@dataclass(slots=True)
+class _ProfileComparison:
+    target: dict[str, Any]
+    candidate: dict[str, Any]
+
+    def scalar(self, field: str, scale: float) -> float:
+        return _altfinder_scalar_similarity(self.target[field], self.candidate[field], scale)
+
+    def overlap(self, field: str) -> float:
+        return _altfinder_counter_overlap(self.target[field], self.candidate[field])
+
+    def presence(self) -> float:
+        return min(1.0, self.overlap("presence_hours") * 0.55 + self.overlap("presence_weekdays") * 0.2
+                   + self.overlap("status_counts") * 0.15 + self.overlap("status_transitions") * 0.1)
+
+    def common_ids(self, field: str, limit: int = 4) -> list[int]:
+        left, right = self.target[field], self.candidate[field]
+        shared = set(left).intersection(right)
+        ordered = sorted(shared, key=lambda key: min(int(left[key]), int(right[key])), reverse=True)
+        return [uid for key in ordered[:limit] if (uid := _unsigned(key)) is not None]
 
 
 def _altfinder_counter_update(
@@ -6362,16 +6375,10 @@ def _altfinder_resolve_label(
     }
 
 
-def build_altfinder_candidate_pool(
-    guild: discord.Guild,
-    target_member: discord.Member,
-    context: AltFinderContext,
-    limit: int,
-) -> list[dict[str, Any]]:
+def _altfinder_candidate_scores(context: AltFinderContext) -> Iterator[dict[str, Any]]:
     target_metrics = context.target_metrics
     target_row = context.target_row
     suspect_id_set = {int(user_id) for user_id in context.suspect_ids}
-    candidates: list[dict[str, Any]] = []
     for candidate_id, candidate_row in context.candidate_rows.items():
         candidate_metrics = _altfinder_user_metrics(candidate_row)
         candidate_message_count = int(candidate_metrics.get("message_count", 0) or 0)
@@ -6379,63 +6386,25 @@ def build_altfinder_candidate_pool(
             continue
         is_suspect = candidate_id in suspect_id_set
 
+        match = _ProfileComparison(target_metrics, candidate_metrics)
+        bigrams = match.overlap("bigrams")
         style_similarity = min(
-            1.0,
-            (_altfinder_scalar_similarity(float(target_metrics["avg_len"]), float(candidate_metrics["avg_len"]), 80.0) * 0.25)
-            + (_altfinder_scalar_similarity(float(target_metrics["avg_words"]), float(candidate_metrics["avg_words"]), 18.0) * 0.12)
-            + (_altfinder_scalar_similarity(float(target_metrics["question_ratio"]), float(candidate_metrics["question_ratio"]), 0.45) * 0.18)
-            + (_altfinder_scalar_similarity(float(target_metrics["exclaim_ratio"]), float(candidate_metrics["exclaim_ratio"]), 0.45) * 0.18)
-            + (_altfinder_scalar_similarity(float(target_metrics["emoji_per_msg"]), float(candidate_metrics["emoji_per_msg"]), 2.0) * 0.12)
-            + (_altfinder_scalar_similarity(float(target_metrics["uppercase_ratio"]), float(candidate_metrics["uppercase_ratio"]), 0.18) * 0.08)
-            + (_altfinder_scalar_similarity(float(target_metrics["link_ratio"]), float(candidate_metrics["link_ratio"]), 0.4) * 0.06)
-            + (_altfinder_scalar_similarity(float(target_metrics["mention_rate"]), float(candidate_metrics["mention_rate"]), 0.5) * 0.06)
-            + (_altfinder_scalar_similarity(float(target_metrics["reply_rate"]), float(candidate_metrics["reply_rate"]), 0.5) * 0.06)
-            + (_altfinder_scalar_similarity(float(target_metrics["vocab_diversity"]), float(candidate_metrics["vocab_diversity"]), 0.45) * 0.12)
-            + (_altfinder_counter_overlap(target_metrics["starter_tokens"], candidate_metrics["starter_tokens"]) * 0.08)
-            + (_altfinder_counter_overlap(target_metrics["ending_tokens"], candidate_metrics["ending_tokens"]) * 0.06)
-            + (_altfinder_counter_overlap(target_metrics["bigrams"], candidate_metrics["bigrams"]) * 0.15),
+            1.0, match.scalar("avg_len", 80) * 0.25 + match.scalar("avg_words", 18) * 0.12
+            + match.scalar("question_ratio", 0.45) * 0.18 + match.scalar("exclaim_ratio", 0.45) * 0.18
+            + match.scalar("emoji_per_msg", 2) * 0.12 + match.scalar("uppercase_ratio", 0.18) * 0.08
+            + match.scalar("link_ratio", 0.4) * 0.06 + match.scalar("mention_rate", 0.5) * 0.06
+            + match.scalar("reply_rate", 0.5) * 0.06 + match.scalar("vocab_diversity", 0.45) * 0.12
+            + match.overlap("starter_tokens") * 0.08 + match.overlap("ending_tokens") * 0.06 + bigrams * 0.15,
         )
-        message_schedule_similarity = min(
-            1.0,
-            (_altfinder_counter_overlap(target_metrics["active_hours"], candidate_metrics["active_hours"]) * 0.68)
-            + (_altfinder_counter_overlap(target_metrics["active_weekdays"], candidate_metrics["active_weekdays"]) * 0.32),
-        )
-        presence_schedule_similarity = min(
-            1.0,
-            (_altfinder_counter_overlap(target_metrics["presence_hours"], candidate_metrics["presence_hours"]) * 0.55)
-            + (_altfinder_counter_overlap(target_metrics["presence_weekdays"], candidate_metrics["presence_weekdays"]) * 0.2)
-            + (_altfinder_counter_overlap(target_metrics["status_counts"], candidate_metrics["status_counts"]) * 0.15)
-            + (_altfinder_counter_overlap(target_metrics["status_transitions"], candidate_metrics["status_transitions"]) * 0.1),
-        )
-        schedule_similarity = min(
-            1.0,
-            (message_schedule_similarity * 0.62) + (presence_schedule_similarity * 0.38),
-        )
-        channel_similarity = _altfinder_counter_overlap(
-            target_metrics["top_channels"],
-            candidate_metrics["top_channels"],
-        )
-        reply_overlap = _altfinder_counter_overlap(
-            target_metrics["reply_targets"],
-            candidate_metrics["reply_targets"],
-        )
-        mention_overlap = _altfinder_counter_overlap(
-            target_metrics["mention_targets"],
-            candidate_metrics["mention_targets"],
-        )
-        copresence_overlap = _altfinder_counter_overlap(
-            target_metrics["copresence_targets"],
-            candidate_metrics["copresence_targets"],
-        )
-        interaction_similarity = min(
-            1.0,
-            (reply_overlap * 0.4) + (mention_overlap * 0.35) + (copresence_overlap * 0.25),
-        )
-        topic_similarity = min(
-            1.0,
-            (_altfinder_counter_overlap(target_metrics["topics"], candidate_metrics["topics"]) * 0.72)
-            + (_altfinder_counter_overlap(target_metrics["bigrams"], candidate_metrics["bigrams"]) * 0.28),
-        )
+        message_schedule_similarity = min(1.0, match.overlap("active_hours") * 0.68 + match.overlap("active_weekdays") * 0.32)
+        presence_schedule_similarity = match.presence()
+        schedule_similarity = min(1.0, message_schedule_similarity * 0.62 + presence_schedule_similarity * 0.38)
+        channel_similarity = match.overlap("top_channels")
+        reply_overlap = match.overlap("reply_targets")
+        mention_overlap = match.overlap("mention_targets")
+        copresence_overlap = match.overlap("copresence_targets")
+        interaction_similarity = min(1.0, reply_overlap * 0.4 + mention_overlap * 0.35 + copresence_overlap * 0.25)
+        topic_similarity = min(1.0, match.overlap("topics") * 0.72 + bigrams * 0.28)
         metadata = _altfinder_metadata_components(target_row, candidate_row)
         coverage_factor = min(
             1.0,
@@ -6488,112 +6457,54 @@ def build_altfinder_candidate_pool(
         ):
             continue
 
-        label_info = _altfinder_resolve_label(
-            guild,
-            candidate_id,
-            candidate_row,
-            context.current_member_ids,
-        )
-        common_channel_ids = [
-            int(channel_id)
-            for channel_id, _ in _altfinder_counter_common(
-                target_metrics["top_channels"],
-                candidate_metrics["top_channels"],
-                4,
-            )
-            if str(channel_id).isdigit()
-        ]
-        common_hours = [
-            int(hour)
-            for hour, _ in _altfinder_counter_common(
-                target_metrics["active_hours"],
-                candidate_metrics["active_hours"],
-                4,
-            )
-            if str(hour).isdigit()
-        ]
-        common_weekdays = [
-            int(day)
-            for day, _ in _altfinder_counter_common(
-                target_metrics["active_weekdays"],
-                candidate_metrics["active_weekdays"],
-                3,
-            )
-            if str(day).isdigit()
-        ]
-        shared_reply_targets = [
-            int(value)
-            for value, _ in _altfinder_counter_common(
-                target_metrics["reply_targets"],
-                candidate_metrics["reply_targets"],
-                4,
-            )
-            if str(value).isdigit()
-        ]
-        shared_mention_targets = [
-            int(value)
-            for value, _ in _altfinder_counter_common(
-                target_metrics["mention_targets"],
-                candidate_metrics["mention_targets"],
-                4,
-            )
-            if str(value).isdigit()
-        ]
-        shared_copresence_targets = [
-            int(value)
-            for value, _ in _altfinder_counter_common(
-                target_metrics["copresence_targets"],
-                candidate_metrics["copresence_targets"],
-                4,
-            )
-            if str(value).isdigit()
-        ]
+        yield {
+            "candidate_id": candidate_id,
+            "candidate_row": candidate_row,
+            "candidate_metrics": candidate_metrics,
+            "is_suspect": is_suspect,
+            "style_similarity": round(style_similarity, 4),
+            "message_schedule_similarity": round(message_schedule_similarity, 4),
+            "presence_schedule_similarity": round(presence_schedule_similarity, 4),
+            "schedule_similarity": round(schedule_similarity, 4),
+            "channel_similarity": round(channel_similarity, 4),
+            "reply_overlap": round(reply_overlap, 4),
+            "mention_overlap": round(mention_overlap, 4),
+            "copresence_overlap": round(copresence_overlap, 4),
+            "interaction_similarity": round(interaction_similarity, 4),
+            "topic_similarity": round(topic_similarity, 4),
+            "evidence_density": round(evidence_density, 4),
+            "heuristic_score": round(heuristic_score, 4),
+            "metadata_similarity": float(metadata["metadata_similarity"]),
+            "metadata": metadata,
+            "message_count": candidate_message_count,
+        }
 
-        candidates.append(
-            {
-                "candidate_id": candidate_id,
-                "candidate_row": candidate_row,
-                "candidate_metrics": candidate_metrics,
-                "display_label": label_info["display"],
-                "plain_label": label_info["plain"],
-                "scope_label": label_info["scope"],
-                "is_suspect": is_suspect,
-                "style_similarity": round(style_similarity, 4),
-                "message_schedule_similarity": round(message_schedule_similarity, 4),
-                "presence_schedule_similarity": round(presence_schedule_similarity, 4),
-                "schedule_similarity": round(schedule_similarity, 4),
-                "channel_similarity": round(channel_similarity, 4),
-                "reply_overlap": round(reply_overlap, 4),
-                "mention_overlap": round(mention_overlap, 4),
-                "copresence_overlap": round(copresence_overlap, 4),
-                "interaction_similarity": round(interaction_similarity, 4),
-                "topic_similarity": round(topic_similarity, 4),
-                "evidence_density": round(evidence_density, 4),
-                "heuristic_score": round(heuristic_score, 4),
-                "metadata_similarity": float(metadata["metadata_similarity"]),
-                "metadata": metadata,
-                "common_channel_ids": common_channel_ids,
-                "common_hours": common_hours,
-                "common_weekdays": common_weekdays,
-                "shared_reply_targets": shared_reply_targets,
-                "shared_mention_targets": shared_mention_targets,
-                "shared_copresence_targets": shared_copresence_targets,
-                "target_texture": _altfinder_sample_texture(target_metrics["samples"], limit=2),
-                "candidate_texture": _altfinder_sample_texture(candidate_metrics["samples"], limit=2),
-                "message_count": candidate_message_count,
-            }
-        )
 
-    candidates.sort(
-        key=lambda row: (
-            1 if bool(row.get("is_suspect")) else 0,
-            float(row.get("heuristic_score", 0.0)),
-            float(row.get("evidence_density", 0.0)),
-            float(row.get("metadata_similarity", 0.0)),
-        ),
-        reverse=True,
+def build_altfinder_candidate_pool(
+    guild: discord.Guild,
+    target_member: discord.Member,
+    context: AltFinderContext,
+    limit: int,
+) -> list[dict[str, Any]]:
+    target_metrics = context.target_metrics
+    shortlist = heapq.nlargest(
+        max(limit, ALTFINDER_MAX_RESULTS + 3), _altfinder_candidate_scores(context),
+        key=lambda row: (row["is_suspect"], row["heuristic_score"], row["evidence_density"], row["metadata_similarity"]),
     )
-    return candidates[: max(limit, ALTFINDER_MAX_RESULTS + 3)]
+    target_texture = _altfinder_sample_texture(target_metrics["samples"])
+    for row in shortlist:
+        label = _altfinder_resolve_label(guild, row["candidate_id"], row["candidate_row"], context.current_member_ids)
+        match = _ProfileComparison(target_metrics, row["candidate_metrics"])
+        row.update(
+            display_label=label["display"], plain_label=label["plain"], scope_label=label["scope"],
+            common_channel_ids=match.common_ids("top_channels"), common_hours=match.common_ids("active_hours"),
+            common_weekdays=match.common_ids("active_weekdays", 3),
+            shared_reply_targets=match.common_ids("reply_targets"),
+            shared_mention_targets=match.common_ids("mention_targets"),
+            shared_copresence_targets=match.common_ids("copresence_targets"),
+            target_texture=target_texture, candidate_texture=_altfinder_sample_texture(match.candidate["samples"]),
+        )
+    return shortlist
 
 
 def _rank_ids(shortlist: list[dict[str, Any]], raw_ids: object) -> list[int]:
@@ -7168,52 +7079,26 @@ def _socialintel_build_duo_row(
     if context.target_message_count < 8 or candidate_message_count < 8:
         return None
 
+    match = _ProfileComparison(target_metrics, candidate_metrics)
+    bigrams = match.overlap("bigrams")
     style_similarity = min(
-        1.0,
-        (_altfinder_scalar_similarity(float(target_metrics["avg_len"]), float(candidate_metrics["avg_len"]), 80.0) * 0.2)
-        + (_altfinder_scalar_similarity(float(target_metrics["avg_words"]), float(candidate_metrics["avg_words"]), 18.0) * 0.12)
-        + (_altfinder_scalar_similarity(float(target_metrics["question_ratio"]), float(candidate_metrics["question_ratio"]), 0.45) * 0.12)
-        + (_altfinder_scalar_similarity(float(target_metrics["exclaim_ratio"]), float(candidate_metrics["exclaim_ratio"]), 0.45) * 0.1)
-        + (_altfinder_scalar_similarity(float(target_metrics["emoji_per_msg"]), float(candidate_metrics["emoji_per_msg"]), 2.0) * 0.08)
-        + (_altfinder_scalar_similarity(float(target_metrics["vocab_diversity"]), float(candidate_metrics["vocab_diversity"]), 0.45) * 0.14)
-        + (_altfinder_counter_overlap(target_metrics["bigrams"], candidate_metrics["bigrams"]) * 0.16)
-        + (_altfinder_counter_overlap(target_metrics["starter_tokens"], candidate_metrics["starter_tokens"]) * 0.08)
+        1.0, match.scalar("avg_len", 80) * 0.2 + match.scalar("avg_words", 18) * 0.12
+        + match.scalar("question_ratio", 0.45) * 0.12 + match.scalar("exclaim_ratio", 0.45) * 0.1
+        + match.scalar("emoji_per_msg", 2) * 0.08 + match.scalar("vocab_diversity", 0.45) * 0.14
+        + bigrams * 0.16 + match.overlap("starter_tokens") * 0.08,
     )
-    schedule_overlap = min(
-        1.0,
-        (_altfinder_counter_overlap(target_metrics["active_hours"], candidate_metrics["active_hours"]) * 0.7)
-        + (_altfinder_counter_overlap(target_metrics["active_weekdays"], candidate_metrics["active_weekdays"]) * 0.3)
-    )
-    presence_overlap = min(
-        1.0,
-        (_altfinder_counter_overlap(target_metrics["presence_hours"], candidate_metrics["presence_hours"]) * 0.55)
-        + (_altfinder_counter_overlap(target_metrics["presence_weekdays"], candidate_metrics["presence_weekdays"]) * 0.2)
-        + (_altfinder_counter_overlap(target_metrics["status_counts"], candidate_metrics["status_counts"]) * 0.15)
-        + (_altfinder_counter_overlap(target_metrics["status_transitions"], candidate_metrics["status_transitions"]) * 0.1)
-    )
-    channel_overlap = _altfinder_counter_overlap(target_metrics["top_channels"], candidate_metrics["top_channels"])
-    topic_overlap = min(
-        1.0,
-        (_altfinder_counter_overlap(target_metrics["topics"], candidate_metrics["topics"]) * 0.72)
-        + (_altfinder_counter_overlap(target_metrics["bigrams"], candidate_metrics["bigrams"]) * 0.28)
-    )
-    question_reply_fit = _altfinder_scalar_similarity(
-        float(target_metrics["question_ratio"]),
-        float(candidate_metrics["reply_rate"]),
-        0.55,
-    )
+    schedule_overlap = min(1.0, match.overlap("active_hours") * 0.7 + match.overlap("active_weekdays") * 0.3)
+    presence_overlap = match.presence()
+    channel_overlap = match.overlap("top_channels")
+    topic_overlap = min(1.0, match.overlap("topics") * 0.72 + bigrams * 0.28)
+    question_reply_fit = _altfinder_scalar_similarity(target_metrics["question_ratio"], candidate_metrics["reply_rate"], 0.55)
     pacing_similarity = min(
-        1.0,
-        (_altfinder_scalar_similarity(float(target_metrics["avg_len"]), float(candidate_metrics["avg_len"]), 65.0) * 0.45)
-        + (_altfinder_scalar_similarity(float(target_metrics["reply_rate"]), float(candidate_metrics["reply_rate"]), 0.45) * 0.2)
-        + (_altfinder_scalar_similarity(float(target_metrics["mention_rate"]), float(candidate_metrics["mention_rate"]), 0.45) * 0.1)
-        + (question_reply_fit * 0.25)
+        1.0, match.scalar("avg_len", 65) * 0.45 + match.scalar("reply_rate", 0.45) * 0.2
+        + match.scalar("mention_rate", 0.45) * 0.1 + question_reply_fit * 0.25,
     )
     interaction_overlap = min(
-        1.0,
-        (_altfinder_counter_overlap(target_metrics["reply_targets"], candidate_metrics["reply_targets"]) * 0.4)
-        + (_altfinder_counter_overlap(target_metrics["mention_targets"], candidate_metrics["mention_targets"]) * 0.3)
-        + (_altfinder_counter_overlap(target_metrics["copresence_targets"], candidate_metrics["copresence_targets"]) * 0.3)
+        1.0, match.overlap("reply_targets") * 0.4 + match.overlap("mention_targets") * 0.3
+        + match.overlap("copresence_targets") * 0.3,
     )
     pair_stats = _socialintel_pair_stats(get_guild_socialintel_state(guild.id), target_member.id, candidate_id)
     direct_pair_score = min(
@@ -7235,24 +7120,6 @@ def _socialintel_build_duo_row(
     if heuristic_score < 1.2 and direct_pair_score < 0.28 and topic_overlap < 0.2:
         return None
 
-    common_channel_ids = [
-        int(channel_id)
-        for channel_id, _ in _altfinder_counter_common(
-            target_metrics["top_channels"],
-            candidate_metrics["top_channels"],
-            4,
-        )
-        if str(channel_id).isdigit()
-    ]
-    common_hours = [
-        int(hour)
-        for hour, _ in _altfinder_counter_common(
-            target_metrics["active_hours"],
-            candidate_metrics["active_hours"],
-            4,
-        )
-        if str(hour).isdigit()
-    ]
     return {
         "candidate_id": candidate_id,
         "member": candidate_member,
@@ -7268,8 +7135,8 @@ def _socialintel_build_duo_row(
         "interaction_overlap": round(interaction_overlap, 4),
         "direct_pair_score": round(direct_pair_score, 4),
         "heuristic_score": round(heuristic_score, 4),
-        "common_channel_ids": common_channel_ids,
-        "common_hours": common_hours,
+        "common_channel_ids": match.common_ids("top_channels"),
+        "common_hours": match.common_ids("active_hours"),
         "pair_stats": pair_stats,
         "target_texture": _altfinder_sample_texture(target_metrics["samples"], limit=2),
         "candidate_texture": _altfinder_sample_texture(candidate_metrics["samples"], limit=2),
@@ -7282,21 +7149,14 @@ def build_socialintel_duo_candidate_pool(
     context: SocialIntelContext,
     limit: int,
 ) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for candidate_id, candidate_row in context.candidate_rows.items():
-        built = _socialintel_build_duo_row(guild, target_member, candidate_id, candidate_row, context)
-        if built is not None:
-            rows.append(built)
-    rows.sort(
-        key=lambda row: (
-            float(row.get("heuristic_score", 0.0)),
-            float(row.get("direct_pair_score", 0.0)),
-            float(row.get("interaction_overlap", 0.0)),
-            float(row.get("topic_overlap", 0.0)),
-        ),
-        reverse=True,
+    rows = (
+        _socialintel_build_duo_row(guild, target_member, uid, row, context)
+        for uid, row in context.candidate_rows.items()
     )
-    return rows[: max(limit, SOCIALINTEL_MAX_RESULTS + 3)]
+    return heapq.nlargest(
+        max(limit, SOCIALINTEL_MAX_RESULTS + 3), (row for row in rows if row is not None),
+        key=lambda row: (row["heuristic_score"], row["direct_pair_score"], row["interaction_overlap"], row["topic_overlap"]),
+    )
 
 
 def annotate_socialintel_duo_confidences(
