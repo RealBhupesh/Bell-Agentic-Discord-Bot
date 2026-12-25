@@ -344,15 +344,6 @@ function compareElementPosition(slide, firstIndex, secondIndex) {
   };
 }
 
-const VALID_ALIGNMENTS = new Set([
-  "left",
-  "right",
-  "top",
-  "bottom",
-  "verticallyCenter",
-  "horizontallyCenter",
-]);
-
 const getElementBounds = (obj) => {
   const source = obj?.data || obj?.options || {};
   let x = typeof source.x === "number" ? source.x : 0;
@@ -366,27 +357,6 @@ const getElementBounds = (obj) => {
     if (typeof source.sizing.h === "number") h = source.sizing.h;
   }
   return { x, y, w, h, x2: x + w, y2: y + h };
-};
-
-const setElementPosition = (obj, coords) => {
-  const ensureTarget = (targetObj) => {
-    if (!targetObj || typeof targetObj !== "object") return null;
-    return targetObj;
-  };
-  const targets = [];
-  const dataTarget = ensureTarget(obj.data);
-  if (dataTarget) targets.push(dataTarget);
-  const optionsTarget =
-    obj.options && obj.options !== obj.data ? ensureTarget(obj.options) : null;
-  if (optionsTarget) targets.push(optionsTarget);
-  if (targets.length === 0) {
-    obj.data = obj.data && typeof obj.data === "object" ? obj.data : {};
-    targets.push(obj.data);
-  }
-  targets.forEach((target) => {
-    if (coords.x !== undefined) target.x = coords.x;
-    if (coords.y !== undefined) target.y = coords.y;
-  });
 };
 
 const dimensionKeyPairs = [
@@ -459,119 +429,6 @@ const getSlideDimensions = (slide, pptx) => {
   );
 };
 
-function alignSlideElements(slide, indices, alignment) {
-  if (!slide || !Array.isArray(slide._slideObjects)) {
-    throw new Error("Invalid slide object passed to alignSlideElements()");
-  }
-  if (!Array.isArray(indices) || indices.length === 0) {
-    throw new Error("indices must be a non-empty array.");
-  }
-  if (!VALID_ALIGNMENTS.has(alignment)) {
-    throw new Error(`Unsupported alignment option: ${alignment}`);
-  }
-  const uniqueIndices = [...new Set(indices)];
-  const elements = slide._slideObjects;
-  const selected = uniqueIndices.map((idx) => {
-    if (typeof idx !== "number" || !Number.isInteger(idx)) {
-      throw new Error("Element indices must be integers.");
-    }
-    if (idx < 0 || idx >= elements.length) {
-      throw new Error("Element index out of bounds for alignSlideElements().");
-    }
-    const obj = elements[idx];
-    const bounds = getElementBounds(obj);
-    return { index: idx, obj, bounds };
-  });
-  if (selected.length < 2) return;
-  const minX = Math.min(...selected.map((item) => item.bounds.x));
-  const maxX2 = Math.max(...selected.map((item) => item.bounds.x2));
-  const minY = Math.min(...selected.map((item) => item.bounds.y));
-  const maxY2 = Math.max(...selected.map((item) => item.bounds.y2));
-  const centerX = (minX + maxX2) / 2;
-  const centerY = (minY + maxY2) / 2;
-  selected.forEach(({ obj, bounds }) => {
-    const { w, h } = bounds;
-    switch (alignment) {
-      case "left":
-        setElementPosition(obj, { x: minX });
-        break;
-      case "right":
-        setElementPosition(obj, { x: maxX2 - w });
-        break;
-      case "top":
-        setElementPosition(obj, { y: minY });
-        break;
-      case "bottom":
-        setElementPosition(obj, { y: maxY2 - h });
-        break;
-      case "horizontallyCenter":
-        setElementPosition(obj, { x: centerX - w / 2 });
-        break;
-      case "verticallyCenter":
-        setElementPosition(obj, { y: centerY - h / 2 });
-        break;
-      default:
-        throw new Error(`Unhandled alignment option: ${alignment}`);
-    }
-  });
-}
-
-function distributeSlideElements(slide, indices, direction) {
-  if (!slide || !Array.isArray(slide._slideObjects)) {
-    throw new Error("Invalid slide object passed to distributeSlideElements()");
-  }
-  if (!Array.isArray(indices) || indices.length === 0) {
-    throw new Error("indices must be a non-empty array.");
-  }
-  if (direction !== "horizontal" && direction !== "vertical") {
-    throw new Error(`Unsupported distribution direction: ${direction}`);
-  }
-  const uniqueIndices = [...new Set(indices)];
-  if (uniqueIndices.length < 2) return;
-  const elements = slide._slideObjects;
-  const selected = uniqueIndices.map((idx) => {
-    if (typeof idx !== "number" || !Number.isInteger(idx)) {
-      throw new Error("Element indices must be integers.");
-    }
-    if (idx < 0 || idx >= elements.length) {
-      throw new Error(
-        "Element index out of bounds for distributeSlideElements()."
-      );
-    }
-    const obj = elements[idx];
-    const bounds = getElementBounds(obj);
-    return { index: idx, obj, bounds };
-  });
-  const axisStartKey = direction === "horizontal" ? "x" : "y";
-  const axisEndKey = direction === "horizontal" ? "x2" : "y2";
-  const sizeKey = direction === "horizontal" ? "w" : "h";
-  selected.sort((a, b) => {
-    const delta = a.bounds[axisStartKey] - b.bounds[axisStartKey];
-    return Math.abs(delta) > 1e-6 ? delta : a.index - b.index;
-  });
-  const minCoord = Math.min(
-    ...selected.map((item) => item.bounds[axisStartKey])
-  );
-  const maxCoord = Math.max(...selected.map((item) => item.bounds[axisEndKey]));
-  const totalSpan = maxCoord - minCoord;
-  const gaps = selected.length - 1;
-  const totalSize = selected.reduce(
-    (sum, item) => sum + item.bounds[sizeKey],
-    0
-  );
-  const gapSize = gaps > 0 ? (totalSpan - totalSize) / gaps : 0;
-  let cursor = minCoord;
-  selected.forEach(({ obj, bounds }) => {
-    if (direction === "horizontal") {
-      setElementPosition(obj, { x: cursor });
-      cursor += bounds.w + gapSize;
-    } else {
-      setElementPosition(obj, { y: cursor });
-      cursor += bounds.h + gapSize;
-    }
-  });
-}
-
 function warnIfSlideElementsOutOfBounds(slide, pptx) {
   if (!slide || !Array.isArray(slide._slideObjects)) {
     console.warn(
@@ -636,8 +493,6 @@ module.exports = {
   inferElementType,
   compareElementPosition,
   warnIfSlideHasOverlaps,
-  alignSlideElements,
-  distributeSlideElements,
   warnIfSlideElementsOutOfBounds,
   getSlideDimensions,
 };

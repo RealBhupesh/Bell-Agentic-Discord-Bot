@@ -11,20 +11,6 @@ const registeredFontVariants = new Set();
 const fontPathCache = new Map();
 const fontKitCache = new Map();
 
-// Estimate the text box height for a given font size and line count.
-// NOTE: This is an analytical approximation, not an exact reproduction of
-// PowerPoint/LibreOffice layout. Always verify visually and adjust based on
-// actual rendering if precise fit is required.
-function calcTextBoxHeightSimple(
-  fontSize,
-  lines = 1,
-  leading = 1.15,
-  padding = 0.3
-) {
-  const lineHeightIn = (fontSize / 72) * leading;
-  return lines * lineHeightIn + padding;
-}
-
 // Compute font size that fits given text within a fixed box.
 // NOTE: autoFontSize uses skia-canvas measurement stack to approximate the font size
 // that will fit in a given box. Rendering engines may differ slightly, so
@@ -783,7 +769,6 @@ function toNumber(v, fallback) {
 }
 
 module.exports = {
-  calcTextBoxHeightSimple,
   calcTextBox,
   autoFontSize,
 };
