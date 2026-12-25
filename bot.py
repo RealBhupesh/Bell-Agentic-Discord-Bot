@@ -2515,6 +2515,28 @@ def _guild_bool(guild_id: int, key: str, default: bool) -> bool:
     return default if parsed is None else parsed
 
 
+def _boolean_setting(key: str, default: Callable[[], bool] = lambda: True):
+    def get(guild_id: int) -> bool:
+        return _guild_bool(guild_id, key, default())
+
+    def set_enabled(guild_id: int, enabled: bool) -> None:
+        _update_guild_config(guild_id, **{key: bool(enabled)})
+
+    return get, set_enabled
+
+
+get_guild_automod_enabled, set_guild_automod_enabled = _boolean_setting("automod_enabled", lambda: AUTO_MOD_ENABLED)
+get_guild_engagement_limits_enabled, set_guild_engagement_limits_enabled = _boolean_setting("engagement_limits_enabled")
+get_guild_moderation_escalation_enabled, set_guild_moderation_escalation_enabled = _boolean_setting("moderation_escalation_enabled")
+get_guild_ai_guard_appeals_enabled, set_guild_ai_guard_appeals_enabled = _boolean_setting("ai_guard_appeals_enabled")
+get_guild_welcome_concierge_enabled, set_guild_welcome_concierge_enabled = _boolean_setting("welcome_concierge_enabled", lambda: WELCOME_CONCIERGE_ENABLED)
+get_guild_auto_loops_enabled, set_guild_auto_loops_enabled = _boolean_setting("auto_loops_enabled", lambda: AUTO_LOOPS_ENABLED)
+get_guild_modguard_enabled, set_guild_modguard_enabled = _boolean_setting("modguard_enabled")
+get_guild_quest_mode_enabled, set_guild_quest_mode_enabled = _boolean_setting("quest_mode_enabled")
+get_guild_business_enabled, set_guild_business_enabled = _boolean_setting("business_enabled", lambda: BUSINESS_ENABLED)
+get_guild_business_moderation_enabled, set_guild_business_moderation_enabled = _boolean_setting("business_moderation_enabled")
+
+
 def _guild_channel_id(guild_id: int, key: str, default: int | None = None) -> int | None:
     value = _guild_config(guild_id).get(key)
     if type(value) is int or (isinstance(value, str) and value.isdecimal() and len(value) <= 25):
@@ -2531,36 +2553,12 @@ def get_guild_mod_log_channel_id(guild_id: int) -> int | None:
     return _guild_channel_id(guild_id, "mod_log_channel_id", ENV_MOD_LOG_CHANNEL_ID)
 
 
-def get_guild_automod_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "automod_enabled", AUTO_MOD_ENABLED)
-
-
-def set_guild_automod_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, automod_enabled=bool(enabled))
-
-
 def get_guild_fun_mode(guild_id: int) -> str:
     return _option(_guild_config(guild_id).get("fun_mode"), "spicy", "balanced", "wholesome")
 
 
 def set_guild_fun_mode(guild_id: int, mode: str) -> None:
     _update_guild_config(guild_id, fun_mode=_option(mode, "spicy", "balanced", "wholesome"))
-
-
-def get_guild_engagement_limits_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "engagement_limits_enabled", True)
-
-
-def set_guild_engagement_limits_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, engagement_limits_enabled=bool(enabled))
-
-
-def get_guild_moderation_escalation_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "moderation_escalation_enabled", True)
-
-
-def set_guild_moderation_escalation_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, moderation_escalation_enabled=bool(enabled))
 
 
 def get_guild_ai_guard_enabled(guild_id: int) -> bool:
@@ -2641,14 +2639,6 @@ def set_guild_ai_guard_report_interval_minutes(guild_id: int, minutes: int) -> N
     _update_guild_config(guild_id, ai_guard_report_interval_minutes=max(5, min(180, int(minutes))))
 
 
-def get_guild_ai_guard_appeals_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "ai_guard_appeals_enabled", True)
-
-
-def set_guild_ai_guard_appeals_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, ai_guard_appeals_enabled=bool(enabled))
-
-
 def get_guild_ai_guard_notify_policy(guild_id: int) -> str:
     return _option(_guild_config(guild_id).get("ai_guard_notify_policy"), "channel_and_dm", "channel_only", "dm_only")
 
@@ -2663,14 +2653,6 @@ def get_guild_ai_guard_language_profile(guild_id: int) -> str:
 
 def set_guild_ai_guard_language_profile(guild_id: int, profile: str) -> None:
     _update_guild_config(guild_id, ai_guard_language_profile=_option(profile, "en_hinglish", "en"))
-
-
-def get_guild_welcome_concierge_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "welcome_concierge_enabled", WELCOME_CONCIERGE_ENABLED)
-
-
-def set_guild_welcome_concierge_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, welcome_concierge_enabled=bool(enabled))
 
 
 def get_guild_intro_channel_id(guild_id: int) -> int | None:
@@ -2701,14 +2683,6 @@ def set_guild_engagement_hub_channel_id(guild_id: int, channel_id: int | None) -
     _update_guild_config(guild_id, engagement_hub_channel_id=channel_id)
 
 
-def get_guild_auto_loops_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "auto_loops_enabled", AUTO_LOOPS_ENABLED)
-
-
-def set_guild_auto_loops_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, auto_loops_enabled=bool(enabled))
-
-
 def get_guild_engagement_timezone(guild_id: int) -> str:
     guild_config = _guild_config(guild_id)
     raw = str(guild_config.get("engagement_timezone", "UTC")).strip()
@@ -2721,44 +2695,12 @@ def set_guild_engagement_timezone(guild_id: int, tz_name: str) -> None:
     _update_guild_config(guild_id, engagement_timezone=(tz_name or "UTC").strip() or "UTC")
 
 
-def get_guild_modguard_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "modguard_enabled", True)
-
-
-def set_guild_modguard_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, modguard_enabled=bool(enabled))
-
-
-def get_guild_quest_mode_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "quest_mode_enabled", True)
-
-
-def set_guild_quest_mode_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, quest_mode_enabled=bool(enabled))
-
-
-def get_guild_business_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "business_enabled", BUSINESS_ENABLED)
-
-
-def set_guild_business_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, business_enabled=bool(enabled))
-
-
 def get_guild_business_market_paused(guild_id: int) -> bool:
     return _guild_bool(guild_id, "business_market_paused", False)
 
 
 def set_guild_business_market_paused(guild_id: int, paused: bool) -> None:
     _update_guild_config(guild_id, business_market_paused=bool(paused))
-
-
-def get_guild_business_moderation_enabled(guild_id: int) -> bool:
-    return _guild_bool(guild_id, "business_moderation_enabled", True)
-
-
-def set_guild_business_moderation_enabled(guild_id: int, enabled: bool) -> None:
-    _update_guild_config(guild_id, business_moderation_enabled=bool(enabled))
 
 
 def _tax_overrides(raw: Any) -> dict[str, float]:
@@ -3020,6 +2962,10 @@ async def remove_timeout_from_dm_request(user_id: int) -> tuple[int, int, int]:
             failed += 1
 
     return removed, active_found, failed
+
+
+def _moderator_context(ctx: commands.Context) -> bool:
+    return isinstance(ctx.author, discord.Member) and is_moderator(ctx.author)
 
 
 def is_moderator(member: discord.Member) -> bool:
@@ -11251,7 +11197,7 @@ async def _business_require_access(
         await ctx.send("Business mode is disabled in this server.")
         return False
     if require_mod:
-        if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+        if not _moderator_context(ctx):
             await ctx.send("Only moderators can use this command.")
             return False
     elif check_cooldown:
@@ -15394,6 +15340,33 @@ async def clear_gender_roles(ctx: commands.Context) -> None:
     await ctx.send("Cleared server-specific gender role mapping.")
 
 
+def _switch_value(mode: str) -> bool | None:
+    if mode in {"on", "enable", "enabled", "true", "1"}:
+        return True
+    if mode in {"off", "disable", "disabled", "false", "0"}:
+        return False
+    return None
+
+
+async def _moderator_switch(
+    ctx: commands.Context, mode: str | None, command: str, setting: str, subject: str,
+    get: Callable[[int], bool], set_enabled: Callable[[int, bool], None],
+) -> None:
+    if not _moderator_context(ctx):
+        await ctx.send(f"Only moderators can change {setting}.")
+        return
+    mode = (mode or "").strip().lower()
+    if mode in {"", "status", "state"}:
+        enabled, when = get(ctx.guild.id), "currently"
+    elif (enabled := _switch_value(mode)) is not None:
+        set_enabled(ctx.guild.id, enabled)
+        when = "now"
+    else:
+        await ctx.send(f"Usage: `{PREFIX}{command} <on|off|status>`")
+        return
+    await ctx.send(f"{subject} {when} **{'enabled' if enabled else 'disabled'}**.")
+
+
 @bot.command(name="welcomeconcierge")
 @commands.has_permissions(manage_guild=True)
 async def welcome_concierge_command(ctx: commands.Context, mode: str | None = None) -> None:
@@ -15410,11 +15383,8 @@ async def welcome_concierge_command(ctx: commands.Context, mode: str | None = No
         )
         return
 
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
+    new_state = _switch_value(normalized)
+    if new_state is None:
         await ctx.send(f"Usage: `{PREFIX}welcomeconcierge <on|off|status>`")
         return
 
@@ -15450,7 +15420,7 @@ async def reload_bad_words_command(ctx: commands.Context) -> None:
 @bot.command(name="automod")
 @commands.guild_only()
 async def automod_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can change AutoMod settings.")
         return
 
@@ -15459,15 +15429,11 @@ async def automod_command(ctx: commands.Context, mode: str | None = None) -> Non
 
     if normalized in {"", "toggle"}:
         new_state = not current
-    elif normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
     elif normalized in {"status", "state"}:
         state_text = "enabled" if current else "disabled"
         await ctx.send(f"Auto moderation is currently **{state_text}** in this server.")
         return
-    else:
+    elif (new_state := _switch_value(normalized)) is None:
         await ctx.send(f"Usage: `{PREFIX}automod <on|off|toggle|status>`")
         return
 
@@ -15490,7 +15456,7 @@ async def aiguard_command(
     action: str | None = None,
     value: str | None = None,
 ) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can manage AI Guard settings.")
         return
     normalized_action = (action or "status").strip().lower()
@@ -15621,7 +15587,7 @@ async def roastlevel_command(ctx: commands.Context, level: str | None = None) ->
 @bot.hybrid_command(name="aimodmode")
 @commands.guild_only()
 async def aimodmode_command(ctx: commands.Context, mode: str) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can change AI Guard mode.")
         return
     normalized = (mode or "").strip().lower()
@@ -15637,7 +15603,7 @@ async def aimodmode_command(ctx: commands.Context, mode: str) -> None:
 @bot.hybrid_command(name="modqueue")
 @commands.guild_only()
 async def modqueue_command(ctx: commands.Context, scope: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can access the AI moderation queue.")
         return
     normalized = (scope or "open").strip().lower()
@@ -15730,7 +15696,7 @@ async def case_command(ctx: commands.Context, case_id: str) -> None:
 @bot.hybrid_command(name="override")
 @commands.guild_only()
 async def override_command(ctx: commands.Context, case_id: str, action: str) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can override AI Guard cases.")
         return
     normalized_action = (action or "").strip().lower()
@@ -15837,7 +15803,7 @@ async def appeal_command(ctx: commands.Context, case_id: str, *, reason: str) ->
 @bot.command(name="funmode")
 @commands.guild_only()
 async def funmode_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can change fun mode.")
         return
     normalized = (mode or "").strip().lower()
@@ -15854,71 +15820,28 @@ async def funmode_command(ctx: commands.Context, mode: str | None = None) -> Non
 @bot.command(name="engagementlimits")
 @commands.guild_only()
 async def engagement_limits_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change engagement limits.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_engagement_limits_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(
-            f"Engagement limits are currently **{'enabled' if current else 'disabled'}**."
-        )
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}engagementlimits <on|off|status>`")
-        return
-    set_guild_engagement_limits_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"Engagement limits are now **{'enabled' if new_state else 'disabled'}**.")
+    await _moderator_switch(
+        ctx, mode, "engagementlimits", "engagement limits", "Engagement limits are",
+        get_guild_engagement_limits_enabled, set_guild_engagement_limits_enabled,
+    )
 
 
 @bot.command(name="escalation")
 @commands.guild_only()
 async def moderation_escalation_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change moderation escalation.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_moderation_escalation_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(
-            f"Moderation escalation is currently **{'enabled' if current else 'disabled'}**."
-        )
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}escalation <on|off|status>`")
-        return
-    set_guild_moderation_escalation_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"Moderation escalation is now **{'enabled' if new_state else 'disabled'}**.")
+    await _moderator_switch(
+        ctx, mode, "escalation", "moderation escalation", "Moderation escalation is",
+        get_guild_moderation_escalation_enabled, set_guild_moderation_escalation_enabled,
+    )
 
 
 @bot.command(name="modguard")
 @commands.guild_only()
 async def modguard_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change ModGuard settings.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_modguard_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(f"ModGuard is currently **{'enabled' if current else 'disabled'}**.")
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}modguard <on|off|status>`")
-        return
-    set_guild_modguard_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"ModGuard is now **{'enabled' if new_state else 'disabled'}**.")
+    await _moderator_switch(
+        ctx, mode, "modguard", "ModGuard settings", "ModGuard is",
+        get_guild_modguard_enabled, set_guild_modguard_enabled,
+    )
 
 
 @bot.command(name="engagementhub")
@@ -15926,7 +15849,7 @@ async def modguard_command(ctx: commands.Context, mode: str | None = None) -> No
 async def engagementhub_command(
     ctx: commands.Context, *, target: str | None = None
 ) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can set engagement hub channel.")
         return
 
@@ -15963,51 +15886,25 @@ async def engagementhub_command(
 @bot.command(name="autoloops")
 @commands.guild_only()
 async def autoloops_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change automation loops.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_auto_loops_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(f"Automation loops are currently **{'enabled' if current else 'disabled'}**.")
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}autoloops <on|off|status>`")
-        return
-    set_guild_auto_loops_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"Automation loops are now **{'enabled' if new_state else 'disabled'}**.")
+    await _moderator_switch(
+        ctx, mode, "autoloops", "automation loops", "Automation loops are",
+        get_guild_auto_loops_enabled, set_guild_auto_loops_enabled,
+    )
 
 
 @bot.command(name="questmode")
 @commands.guild_only()
 async def questmode_command(ctx: commands.Context, mode: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
-        await ctx.send("Only moderators can change quest mode.")
-        return
-    normalized = (mode or "").strip().lower()
-    current = get_guild_quest_mode_enabled(ctx.guild.id)
-    if normalized in {"", "status", "state"}:
-        await ctx.send(f"Quest mode is currently **{'enabled' if current else 'disabled'}**.")
-        return
-    if normalized in {"on", "enable", "enabled", "true", "1"}:
-        new_state = True
-    elif normalized in {"off", "disable", "disabled", "false", "0"}:
-        new_state = False
-    else:
-        await ctx.send(f"Usage: `{PREFIX}questmode <on|off|status>`")
-        return
-    set_guild_quest_mode_enabled(ctx.guild.id, new_state)
-    await ctx.send(f"Quest mode is now **{'enabled' if new_state else 'disabled'}**.")
+    await _moderator_switch(
+        ctx, mode, "questmode", "quest mode", "Quest mode is",
+        get_guild_quest_mode_enabled, set_guild_quest_mode_enabled,
+    )
 
 
 @bot.command(name="engagementtz")
 @commands.guild_only()
 async def engagementtz_command(ctx: commands.Context, *, tz_name: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can change engagement timezone.")
         return
     value = (tz_name or "").strip()
@@ -16026,7 +15923,7 @@ async def engagementtz_command(ctx: commands.Context, *, tz_name: str | None = N
 @bot.command(name="say")
 @commands.guild_only()
 async def say_command(ctx: commands.Context, *, text: str | None = None) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use this command.")
         return
 
@@ -16315,7 +16212,7 @@ async def event_command(
         return
 
     if normalized == "stop":
-        if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+        if not _moderator_context(ctx):
             await ctx.send("Only moderators can stop events.")
             return
         if not session:
@@ -16328,7 +16225,7 @@ async def event_command(
         await ctx.send(f"Usage: `{PREFIX}event <start|stop|status> [trivia|hottake|caption]`")
         return
 
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can start events.")
         return
     if session:
@@ -18659,7 +18556,7 @@ async def jumpin_command(ctx: commands.Context, member: discord.Member | None = 
 @commands.cooldown(2, 45, commands.BucketType.user)
 @commands.guild_only()
 async def driftcheck_command(ctx: commands.Context, member: discord.Member) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `driftcheck`.")
         return
     if member.bot:
@@ -18707,7 +18604,7 @@ async def arcreport_command(
     target: str | None = None,
     hours: int = 6,
 ) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `arcreport`.")
         return
     resolved = resolve_channel_or_thread(ctx.guild, target, default_channel=ctx.channel)
@@ -18928,7 +18825,7 @@ async def altfinder_command(ctx: commands.Context, member: discord.Member) -> No
     if member.bot:
         await ctx.send("Bot accounts are not valid AltFinder targets.")
         return
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `altfinder`.")
         return
 
@@ -19052,7 +18949,7 @@ async def suspect_command(
     suspect2: discord.Member | None = None,
     suspect3: discord.Member | None = None,
 ) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `suspect`.")
         return
     if target.bot:
@@ -19082,7 +18979,7 @@ async def suspect_command(
 @commands.cooldown(2, 10, commands.BucketType.user)
 @commands.guild_only()
 async def suspectshow_command(ctx: commands.Context, target: discord.Member) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `suspectshow`.")
         return
     suspect_ids = get_altfinder_suspects(ctx.guild.id, target.id)
@@ -19103,7 +19000,7 @@ async def suspectshow_command(ctx: commands.Context, target: discord.Member) -> 
 @commands.cooldown(2, 10, commands.BucketType.user)
 @commands.guild_only()
 async def suspectclear_command(ctx: commands.Context, target: discord.Member) -> None:
-    if not isinstance(ctx.author, discord.Member) or not is_moderator(ctx.author):
+    if not _moderator_context(ctx):
         await ctx.send("Only moderators can use `suspectclear`.")
         return
     clear_altfinder_suspects(ctx.guild.id, target.id)

@@ -15,6 +15,36 @@ import bot
 
 
 class CommandProperties(unittest.TestCase):
+    @given(st.sampled_from([("automod", "automod"), ("autoloops", "auto_loops"), ("questmode", "quest_mode"),
+                            ("modguard", "modguard"), ("engagementlimits", "engagement_limits"),
+                            ("escalation", "moderation_escalation")]),
+           st.booleans(), st.booleans(),
+           st.sampled_from(["", "status", "STATE", "toggle", "on", " OFF ", "invalid", "1", "0", "enabled", "disable"]))
+    @example(("automod", "automod"), True, True, "")
+    @example(("questmode", "quest_mode"), True, True, "")
+    def test_server_switches_check_permissions_before_writing(self, switch, before, moderator, mode):
+        command, name = switch
+        key = name + "_enabled"
+        getter = getattr(bot, f"get_guild_{key}")
+        author = Mock(spec=discord.Member, guild_permissions=discord.Permissions(manage_messages=moderator))
+        ctx = Obj(guild=Obj(id=1), author=author, send=AsyncMock(), channel=Obj())
+        config = {"1": {key: before}, "2": {key: not before}}
+        action = mode.strip().lower()
+        changes = {"on": True, "enabled": True, "1": True, "off": False, "disable": False, "0": False}
+        if command == "automod":
+            changes.update({"toggle": not before, "": not before})
+        writes = moderator and action in changes
+        with patch.multiple(bot, MOD_CONFIG_CACHE=config, MOD_CONFIG_CACHE_TS=bot.time.monotonic(),
+                            write_json=Mock(return_value=True), send_mod_log=AsyncMock()):
+            asyncio.run(bot.bot.get_command(command).callback(ctx, mode))
+            self.assertEqual(getter(1), changes[action] if writes else before)
+            self.assertEqual(getter(2), not before)
+            self.assertEqual(bot.write_json.call_count, int(writes))
+            self.assertEqual(bot.send_mod_log.await_count, int(writes and command == "automod"))
+            ctx.send.assert_awaited_once()
+            if not moderator:
+                self.assertIn("Only moderators", ctx.send.await_args.args[0])
+
     @settings(max_examples=30, deadline=None)
     @given(st.integers(1, 500), st.booleans(), st.booleans())
     @example(10, False, True)
