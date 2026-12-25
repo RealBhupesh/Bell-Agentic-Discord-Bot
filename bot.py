@@ -84,13 +84,7 @@ def env_int(key: str, default: int, minimum: int) -> int:
 
 
 def env_float(key: str, default: float, minimum: float) -> float:
-    raw = os.getenv(key)
-    if raw is None:
-        return default
-    try:
-        return max(float(raw), minimum)
-    except ValueError:
-        return default
+    return max(minimum, _finite_number(os.getenv(key), default))
 
 
 AUTO_MOD_ENABLED = env_bool("AUTOMOD_ENABLED", False)
@@ -99,8 +93,8 @@ SPAM_MSG_THRESHOLD = env_int("AUTOMOD_SPAM_MSG_THRESHOLD", 6, 2)
 SPAM_INTERVAL_SECONDS = env_int("AUTOMOD_SPAM_INTERVAL_SECONDS", 8, 1)
 SPAM_TIMEOUT_MINUTES = env_int("AUTOMOD_SPAM_TIMEOUT_MINUTES", 5, 1)
 
-env_mod_log_channel = os.getenv("MOD_LOG_CHANNEL_ID", "").strip()
-ENV_MOD_LOG_CHANNEL_ID = int(env_mod_log_channel) if env_mod_log_channel.isdigit() else None
+ENV_MOD_LOG_CHANNEL_ID = env_int("MOD_LOG_CHANNEL_ID", 0, 0) or None
+
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemma-3-4b-it:free").strip()
@@ -184,11 +178,7 @@ MEALDB_BASE_URL = os.getenv(
 MEAL_CACHE_TTL_SECONDS = env_int("MEAL_CACHE_TTL_SECONDS", 1800, 60)
 AICRUSH_FULL_HISTORY_SCAN = env_bool("AICRUSH_FULL_HISTORY_SCAN", True)
 AICRUSH_SCAN_PER_CHANNEL = env_int("AICRUSH_SCAN_PER_CHANNEL", 450, 60)
-_AICRUSH_MAX_CHANNELS_RAW = os.getenv("AICRUSH_MAX_CHANNELS", "0").strip()
-if _AICRUSH_MAX_CHANNELS_RAW.isdigit():
-    AICRUSH_MAX_CHANNELS = max(0, int(_AICRUSH_MAX_CHANNELS_RAW))
-else:
-    AICRUSH_MAX_CHANNELS = 0
+AICRUSH_MAX_CHANNELS = env_int("AICRUSH_MAX_CHANNELS", 0, 0)
 AICRUSH_MAX_CONTEXT_CHARS = env_int("AICRUSH_MAX_CONTEXT_CHARS", 16000, 3000)
 AICRUSH_MAX_HISTORY_MESSAGES = env_int("AICRUSH_MAX_HISTORY_MESSAGES", 12000, 500)
 AICRUSH_SCAN_PAUSE_EVERY = env_int("AICRUSH_SCAN_PAUSE_EVERY", 260, 50)
@@ -288,11 +278,7 @@ THREADREVIVE_PROACTIVE_COOLDOWN_SECONDS = env_int(
 DISCORD_ENABLE_PRESENCE_INTENT = env_bool("DISCORD_ENABLE_PRESENCE_INTENT", False)
 ROAST_FULL_HISTORY_SCAN = env_bool("ROAST_FULL_HISTORY_SCAN", True)
 ROAST_SCAN_PER_CHANNEL = env_int("ROAST_SCAN_PER_CHANNEL", 350, 40)
-_ROAST_MAX_CHANNELS_RAW = os.getenv("ROAST_MAX_CHANNELS", "0").strip()
-if _ROAST_MAX_CHANNELS_RAW.isdigit():
-    ROAST_MAX_CHANNELS = max(0, int(_ROAST_MAX_CHANNELS_RAW))
-else:
-    ROAST_MAX_CHANNELS = 0
+ROAST_MAX_CHANNELS = env_int("ROAST_MAX_CHANNELS", 0, 0)
 ROAST_MAX_HISTORY_MESSAGES = env_int("ROAST_MAX_HISTORY_MESSAGES", 8000, 500)
 ROAST_SCAN_PAUSE_EVERY = env_int("ROAST_SCAN_PAUSE_EVERY", 240, 40)
 ROAST_SCAN_PAUSE_SECONDS = env_float("ROAST_SCAN_PAUSE_SECONDS", 0.08, 0.0)
@@ -374,16 +360,18 @@ BUSINESS_CAPITAL_GAINS_SHORT_RATE = env_float("BUSINESS_CAPITAL_GAINS_SHORT_RATE
 BUSINESS_CAPITAL_GAINS_LONG_RATE = env_float("BUSINESS_CAPITAL_GAINS_LONG_RATE", 0.10, 0.0)
 BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS = env_int("BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS", 7, 1)
 BUSINESS_INCOME_TAX_ENABLED = env_bool("BUSINESS_INCOME_TAX_ENABLED", True)
-MALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("MALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
-FEMALE_ROLE_IDS = {
-    int(raw.strip())
-    for raw in os.getenv("FEMALE_ROLE_IDS", "").split(",")
-    if raw.strip().isdigit()
-}
+
+
+def parse_role_id_list(raw_values: object) -> set[int]:
+    values = raw_values.split(",") if isinstance(raw_values, str) else raw_values
+    if not isinstance(values, list):
+        return set()
+    tokens = (str(raw).strip() for raw in values if type(raw) in (int, str))
+    return {int(token) for token in tokens if len(token) <= 25 and token.isdecimal()}
+
+
+MALE_ROLE_IDS = parse_role_id_list(os.getenv("MALE_ROLE_IDS"))
+FEMALE_ROLE_IDS = parse_role_id_list(os.getenv("FEMALE_ROLE_IDS"))
 EXTRA_MALE_ROLE_HINTS = {
     item.strip().lower()
     for item in os.getenv("MALE_ROLE_HINTS", "").split(",")
@@ -821,6 +809,7 @@ MUSIC_NOW_PLAYING: dict[int, MusicTrack] = {}
 MUSIC_TEXT_CHANNELS: dict[int, int] = {}
 MUSIC_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 APP_COMMANDS_SYNCED = False
+APP_COMMANDS_SYNC_LOCK = asyncio.Lock()
 AICRUSH_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 AICRUSH_RESULT_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
 AICRUSH_ALIAS_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
@@ -2774,22 +2763,6 @@ def get_guild_business_tax_overrides(guild_id: int) -> dict[str, float]:
 
 def set_guild_business_tax_overrides(guild_id: int, payload: dict[str, float]) -> None:
     _update_guild_config(guild_id, business_tax_overrides=_tax_overrides(payload) or None)
-
-
-def parse_role_id_list(raw_values: object) -> set[int]:
-    parsed: set[int] = set()
-    if isinstance(raw_values, list):
-        for raw in raw_values:
-            if isinstance(raw, int):
-                parsed.add(raw)
-            elif isinstance(raw, str) and raw.isdigit():
-                parsed.add(int(raw))
-    elif isinstance(raw_values, str):
-        for item in raw_values.split(","):
-            cleaned = item.strip()
-            if cleaned.isdigit():
-                parsed.add(int(cleaned))
-    return parsed
 
 
 def get_guild_gender_role_ids(guild_id: int) -> tuple[set[int], set[int]]:
@@ -15358,9 +15331,23 @@ for background_loop in _BACKGROUND_LOOPS:
     background_loop.before_loop(bot.wait_until_ready)
 
 
+async def _sync_app_commands() -> None:
+    global APP_COMMANDS_SYNCED
+    async with APP_COMMANDS_SYNC_LOCK:
+        if APP_COMMANDS_SYNCED:
+            return
+        try:
+            synced = await bot.tree.sync()
+        except Exception as error:
+            print(f"[SLASH SYNC ERROR] {error}")
+        else:
+            APP_COMMANDS_SYNCED = True
+            print(f"Synced {len(synced)} slash commands.")
+
+
 @bot.event
 async def on_ready() -> None:
-    global FFMPEG_EXECUTABLE, APP_COMMANDS_SYNCED
+    global FFMPEG_EXECUTABLE
     count = reload_bad_words()
     capabilities_catalog = rebuild_capabilities_catalog()
     capabilities_count = 0
@@ -15386,13 +15373,8 @@ async def on_ready() -> None:
         print(f"FFmpeg executable: {FFMPEG_EXECUTABLE}")
     else:
         print("FFmpeg executable not found. Music playback commands will fail.")
-    if SYNC_SLASH_COMMANDS and not APP_COMMANDS_SYNCED:
-        try:
-            synced = await bot.tree.sync()
-            print(f"Synced {len(synced)} slash commands.")
-        except Exception as error:
-            print(f"[SLASH SYNC ERROR] {error}")
-        APP_COMMANDS_SYNCED = True
+    if SYNC_SLASH_COMMANDS:
+        await _sync_app_commands()
     for loop in _BACKGROUND_LOOPS:
         if loop in (engagement_state_flush_loop, engagement_tick_loop) and not ENGAGEMENT_ENABLED:
             continue
@@ -15407,12 +15389,6 @@ async def on_ready() -> None:
             try:
                 refresh_altfinder_member_directory(guild)
                 refresh_socialintel_member_directory(guild)
-                for member in guild.members:
-                    if member.bot:
-                        continue
-                    guild_state = get_guild_altfinder_state(guild.id)
-                    row = _altfinder_get_user_row(guild_state, member.id)
-                    _altfinder_sync_presence_snapshot(row, member, increment_history=False)
             except Exception as error:
                 print(f"[ALTFINDER PRESENCE BOOTSTRAP ERROR] guild={guild.id} error={error}")
 
@@ -21116,6 +21092,14 @@ async def crushguess_admin(ctx: commands.Context, action: str = "", channel: dis
         await ctx.send(f"/crush is now {action}.")
 
 
+async def _flush_pending_state() -> None:
+    for flush in (
+        flush_ai_mod_state, flush_engagement_state, flush_aicrush_state,
+        flush_altfinder_state, flush_socialintel_state, flush_business_state,
+    ):
+        await flush()
+
+
 def main() -> None:
     if not TOKEN:
         raise RuntimeError("DISCORD_BOT_TOKEN is missing. Put it in your .env file.")
@@ -21127,7 +21111,11 @@ def main() -> None:
     load_altfinder_state()
     load_socialintel_state()
     load_business_state()
-    bot.run(TOKEN)
+    try:
+        bot.run(TOKEN)
+    finally:
+        # Client.run has finished cancelling tasks, so nothing can change during the last write.
+        asyncio.run(_flush_pending_state())
 
 
 if __name__ == "__main__":
