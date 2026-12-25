@@ -15,14 +15,15 @@ profiling; these are the protections that remain):
 from __future__ import annotations
 
 import json
-import os
+import math
+import time
 import re
-import tempfile
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Callable
+
+from bell_state import OptOutSettings
 
 # Groq free tier for openai/gpt-oss-120b: 30 req/min, 1K req/day, 8K tok/min,
 # 200K tok/day. One request must stay well under the per-minute token limit,
@@ -66,7 +67,9 @@ SYSTEM_PROMPT = (
 URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
-MENTION_RE = re.compile(r"<@!?(\d+)>")
+MENTION_RE = re.compile(r"<@!?(\d{1,25})>")
+LONG_ID_RE = re.compile(r"\d{15,}")
+LABEL_RE = re.compile(r"\b(?:Target|Member (?:[A-Z]|\d+))\b", re.IGNORECASE)
 OTHER_MARKUP_RE = re.compile(r"<(?:@&|#|a?:\w+:)\d*>?")
 
 
@@ -89,49 +92,48 @@ def clean_text(text: str, names: dict[int, str] | None = None) -> str:
     text = OTHER_MARKUP_RE.sub("", text)
     text = URL_RE.sub("", text)
     text = EMAIL_RE.sub("", text)
-    text = PHONE_RE.sub("", text)
+    text = LONG_ID_RE.sub("", PHONE_RE.sub("", text))
     return re.sub(r"\s+", " ", text).strip()
 
 
-def usable(msg: Msg, excluded: set[int]) -> bool:
-    return not msg.is_bot and msg.author_id not in excluded
+def _conversation(msgs: list[Msg], target_id: int, excluded: set[int]) -> tuple[Counter, list[Msg]]:
+    """Use the same eligible, channel-local neighbours for counts and context."""
+    blocked = excluded | {m.author_id for m in msgs if m.is_bot}
+    counts = Counter()
+    if target_id in blocked:
+        return counts, []
+    channels: dict[int, list[Msg]] = {}
+    for msg in msgs:
+        if msg.author_id not in blocked:
+            channels.setdefault(msg.channel_id, []).append(msg)
+
+    def add(uid: int | None, weight: int) -> None:
+        if uid is not None and uid != target_id and uid not in blocked:
+            counts[uid] += weight
+
+    relevant = set()
+    for rows in channels.values():
+        rows.sort(key=lambda m: m.created_at)
+        for i, msg in enumerate(rows):
+            if msg.author_id != target_id:
+                if msg.reply_to_author_id == target_id:
+                    add(msg.author_id, 3)
+                elif target_id in msg.mention_ids:
+                    add(msg.author_id, 1)
+                continue
+            relevant.add(msg.id)
+            add(msg.reply_to_author_id, 3)
+            for uid in msg.mention_ids:
+                add(uid, 1)
+            for j in (i - 1, i + 1):
+                if 0 <= j < len(rows) and abs(rows[j].created_at - msg.created_at) <= ADJACENT_SECONDS:
+                    add(rows[j].author_id, 1)
+                    relevant.add(rows[j].id)
+    return counts, [m for m in msgs if m.id in relevant and m.author_id not in blocked]
 
 
 def count_interactions(msgs: list[Msg], target_id: int, excluded: set[int]) -> Counter:
-    """Who the target talks to most: replies, mentions and adjacent turns.
-
-    Bots and excluded (opted-out) members are never counted.
-    """
-    counts: Counter = Counter()
-    bot_ids = {m.author_id for m in msgs if m.is_bot}
-
-    def add(other: int | None, weight: int) -> None:
-        if other is None or other == target_id or other in excluded or other in bot_ids:
-            return
-        counts[other] += weight
-
-    by_channel: dict[int, list[Msg]] = {}
-    for msg in msgs:
-        if not msg.is_bot:
-            by_channel.setdefault(msg.channel_id, []).append(msg)
-    for channel_msgs in by_channel.values():
-        channel_msgs.sort(key=lambda m: m.created_at)
-        for index, msg in enumerate(channel_msgs):
-            if msg.author_id == target_id:
-                add(msg.reply_to_author_id, 3)
-                for mentioned in msg.mention_ids:
-                    add(mentioned, 1)
-            elif target_id in msg.mention_ids or msg.reply_to_author_id == target_id:
-                add(msg.author_id, 3 if msg.reply_to_author_id == target_id else 1)
-            # Adjacent turns: the target's message and a neighbour by someone else.
-            for step in (-1, 1):
-                j = index + step
-                if 0 <= j < len(channel_msgs):
-                    other = channel_msgs[j]
-                    close = abs(other.created_at - msg.created_at) <= ADJACENT_SECONDS
-                    if close and msg.author_id == target_id and other.author_id != target_id:
-                        add(other.author_id, 1)
-    return counts
+    return _conversation(msgs, target_id, excluded)[0]
 
 
 def pseudonyms(ranked_ids: list[int]) -> dict[int, str]:
@@ -144,53 +146,35 @@ def pseudonyms(ranked_ids: list[int]) -> dict[int, str]:
     return result
 
 
-def build_history_file(
-    msgs: list[Msg],
-    target_id: int,
-    excluded: set[int],
-    counts: Counter,
-    char_budget: int,
-) -> tuple[str, dict[int, str], int]:
-    """One in-memory text file, newest context first, trimmed to the budget.
-
-    Returns (text, pseudonym map, lines kept). Prefers the target's own
-    messages plus the messages around them from people they interact with.
-    """
-    ranked = [uid for uid, _ in counts.most_common()]
-    names = pseudonyms(ranked)
+def _excerpt(relevant: list[Msg], target_id: int, counts: Counter, budget: int) -> tuple[str, dict[int, str], int]:
+    names = pseudonyms([uid for uid, _ in counts.most_common()])
     names[target_id] = "Target"
-    ordered = sorted((m for m in msgs if usable(m, excluded)), key=lambda m: m.created_at)
-    relevant = {m.id for m in ordered if m.author_id == target_id}
-    for index, msg in enumerate(ordered):
-        if msg.author_id != target_id:
-            continue
-        for step in (-1, 1):
-            j = index + step
-            if 0 <= j < len(ordered):
-                other = ordered[j]
-                if (
-                    other.author_id != target_id
-                    and other.author_id in names
-                    and abs(other.created_at - msg.created_at) <= ADJACENT_SECONDS
-                ):
-                    relevant.add(other.id)
-    lines: list[tuple[float, str]] = []
-    for msg in ordered:
-        if msg.id not in relevant or msg.author_id not in names:
+    kept = []
+    # Spend the budget newest first. Avoid redacting older rows we never transmit.
+    for msg in reversed(sorted(relevant, key=lambda m: m.created_at)):
+        if msg.author_id not in names:
             continue
         text = clean_text(msg.content, names)
         if len(text) < 2:
             continue
-        lines.append((msg.created_at, f"{names[msg.author_id]}: {text[:300]}"))
-    kept: list[str] = []
-    used = 0
-    for _, line in reversed(lines):  # newest first, until the budget is spent
-        if used + len(line) + 1 > char_budget:
+        line = f"{names[msg.author_id]}: {text[:300]}"
+        budget -= len(line) + int(bool(kept))
+        if budget < 0:
             break
         kept.append(line)
-        used += len(line) + 1
-    kept.reverse()
-    return "\n".join(kept), names, len(kept)
+    return "\n".join(reversed(kept)), names, len(kept)
+
+
+def build_history_file(
+    msgs: list[Msg], target_id: int, excluded: set[int], counts: Counter, char_budget: int,
+) -> tuple[str, dict[int, str], int]:
+    eligible, relevant = _conversation(msgs, target_id, excluded)
+    return _excerpt(relevant, target_id, counts & eligible, char_budget)
+
+
+def prepare_history(msgs: list[Msg], target_id: int, excluded: set[int]) -> tuple[Counter, str, dict, int]:
+    counts, relevant = _conversation(msgs, target_id, excluded)
+    return counts, *_excerpt(relevant, target_id, counts, history_char_budget())
 
 
 def history_char_budget() -> int:
@@ -226,9 +210,23 @@ def parse_model_json(raw: str) -> dict:
         return {}
     try:
         data = json.loads(text[start : end + 1])
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _confidence(value: object) -> float:
+    """Accept a fraction or percentage, rejecting non-finite and out-of-range guesses."""
+    if isinstance(value, bool):
+        return 0.0
+    text = str(value).strip() if isinstance(value, str) else ""
+    try:
+        number = float(text.removesuffix("%") if text else value)
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+    if not math.isfinite(number) or not 0 <= number <= 100:
+        return 0.0
+    return number / 100 if number > 1 or text.endswith("%") else number
 
 
 def render_result(
@@ -253,18 +251,22 @@ def render_result(
         "Talks to most: "
         + ", ".join(f"{display.get(uid, 'someone')} ({counts[uid]})" for uid in top)
     )
-    chemistry = re.sub(r"\s+", " ", str(model_json.get("chemistry") or "")).strip()
+    labels = {label.casefold(): display.get(uid, "someone") for uid, label in names.items()}
+    labels["target"] = target_name
+
+    def unmask(value: object) -> str:
+        text = clean_text(value) if isinstance(value, str) else ""
+        return LABEL_RE.sub(lambda m: labels.get(m[0].casefold(), "someone"), text)
+
+    chemistry = unmask(model_json.get("chemistry"))
     if chemistry:
         out.append(f"Chemistry read: {chemistry[:500]}")
     tags = model_json.get("vibe_tags")
     if isinstance(tags, list) and tags:
-        out.append("Vibe: " + ", ".join(str(t)[:24] for t in tags[:4]))
+        out.append("Vibe: " + ", ".join(unmask(t)[:24] for t in tags[:4]))
     guess_label = str(model_json.get("guess") or "").strip()
-    try:
-        confidence = float(model_json.get("confidence"))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    guess_uid = next((uid for uid in top if names.get(uid, "").lower() == guess_label.lower()), None)
+    confidence = _confidence(model_json.get("confidence"))
+    guess_uid = next((uid for uid in top if guess_label and names.get(uid, "").lower() == guess_label.lower()), None)
     if guess_uid is not None and confidence >= CONFIDENCE_FLOOR:
         partner_gender = gender_of(guess_uid)
         if target_gender and partner_gender:
@@ -272,7 +274,7 @@ def render_result(
         else:
             gender_line = UNKNOWN_GENDER
         out.append(
-            f"Likely crush (a guess, {int(confidence * 100)}% sure): "
+            f"Likely crush (a guess, {round(confidence * 100)}% sure): "
             f"**{display.get(guess_uid, 'someone')}**. {gender_line}."
         )
     else:
@@ -293,80 +295,45 @@ class RateGate:
     ):
         self.daily_cap = daily_cap
         self.cooldown = cooldown
-        self.now = now or __import__("time").monotonic
+        self.now = now or time.monotonic
         self.today = today or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         self._last: dict[tuple[int, int], float] = {}
-        self._count: dict[tuple[int, str], int] = {}
+        self._count: dict[int, tuple[str, int]] = {}
 
     def check(self, guild_id: int, user_id: int) -> str | None:
         """None if allowed, else a short reason."""
         last = self._last.get((guild_id, user_id))
-        if last is not None and self.now() - last < self.cooldown:
-            wait = int(self.cooldown - (self.now() - last)) + 1
+        now = self.now()
+        if last is not None and now - last < self.cooldown:
+            wait = math.ceil(self.cooldown - (now - last))
             return f"Slow down, try again in {wait}s."
-        if self._count.get((guild_id, self.today()), 0) >= self.daily_cap:
+        date, count = self._count.get(guild_id, ("", 0))
+        if date == self.today() and count >= self.daily_cap:
             return "Today's /crush budget for this server is used up. Try tomorrow."
         return None
 
     def record(self, guild_id: int, user_id: int) -> None:
         self._last[(guild_id, user_id)] = self.now()
-        key = (guild_id, self.today())
-        self._count[key] = self._count.get(key, 0) + 1
-        for stale in [k for k in self._count if k[1] != self.today()]:
-            del self._count[stale]
+        today = self.today()
+        date, count = self._count.get(guild_id, ("", 0))
+        self._count[guild_id] = (today, count + 1 if today == date else 1)
 
 
-@dataclass
-class CrushState:
-    """Opt-outs and the once-only notice flag. No chat content is ever stored."""
+class CrushState(OptOutSettings):
+    """Legacy true flags mean an enabled server. False preserves a prior notice."""
 
-    path: Path
-    data: dict = field(default_factory=lambda: {"opt_out": {}, "notice": {}})
-
-    def __post_init__(self) -> None:
-        self.path = Path(self.path)
-        try:
-            loaded = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if isinstance(loaded, dict):
-            opt = loaded.get("opt_out")
-            notice = loaded.get("notice")
-            if isinstance(opt, dict):
-                self.data["opt_out"] = {
-                    str(k): sorted({int(u) for u in v if isinstance(u, int)})
-                    for k, v in opt.items()
-                    if isinstance(v, list)
-                }
-            if isinstance(notice, dict):
-                self.data["notice"] = {str(k): True for k, v in notice.items() if v is True}
-
-    def _save(self) -> bool:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self.data, handle, indent=2)
-            os.replace(tmp, self.path)
-            return True
-        except OSError:
-            return False
-
-    def opted_out(self, guild_id: int, user_id: int) -> bool:
-        return user_id in self.data["opt_out"].get(str(guild_id), [])
-
-    def opted_out_set(self, guild_id: int) -> set[int]:
-        return set(self.data["opt_out"].get(str(guild_id), []))
-
-    def set_opt_out(self, guild_id: int, user_id: int, value: bool) -> bool:
-        users = self.opted_out_set(guild_id)
-        users.add(user_id) if value else users.discard(user_id)
-        self.data["opt_out"][str(guild_id)] = sorted(users)
-        return self._save()
+    def _load_settings(self, stored: dict) -> None:
+        notices = stored.get("notice")
+        self.data["notice"] = {}
+        if isinstance(notices, dict):
+            self.data["notice"] = {guild: flag for guild, flag in notices.items() if isinstance(flag, bool)}
 
     def notice_posted(self, guild_id: int) -> bool:
         return self.data["notice"].get(str(guild_id)) is True
 
-    def mark_notice_posted(self, guild_id: int) -> bool:
-        self.data["notice"][str(guild_id)] = True
+    def needs_notice(self, guild_id: int) -> bool:
+        return str(guild_id) not in self.data["notice"]
+
+    def mark_notice_posted(self, guild_id: int, enabled: bool = True) -> bool:
+        self.data["notice"][str(guild_id)] = enabled
         return self._save()

@@ -10,6 +10,7 @@ discord.py objects.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import re
 import shlex
 import time
@@ -178,13 +179,14 @@ def parse_amount(raw: str | None, *, maximum: int) -> int | None:
     """Return a positive int cap, or None for 'all'."""
     if raw is None:
         return None
-    text = str(raw).strip().lower().replace(",", "").replace("_", "")
+    text = str(raw).strip().lower()
     if text in {"", "all", "*", "everything", "max"}:
         return None
-    if text.endswith("k") and text[:-1].isdigit():
-        value = int(text[:-1]) * 1000
-    elif text.isdigit():
-        value = int(text)
+    text = text.replace(",", "").replace("_", "")
+    if text.endswith("k") and text[:-1].isdecimal():
+        value = _parse_int(text[:-1], "amount") * 1000
+    elif text.isdecimal():
+        value = _parse_int(text, "amount")
     else:
         raise WipeFilterError(f"`{raw}` is not a number. Use a number like `500`, `10k`, or `all`.")
     if value < 1:
@@ -196,8 +198,8 @@ def parse_amount(raw: str | None, *, maximum: int) -> int | None:
 
 def looks_like_amount(raw: str) -> bool:
     text = raw.strip().lower().replace(",", "").replace("_", "")
-    return text in {"all", "*", "everything", "max"} or text.isdigit() or (
-        text.endswith("k") and text[:-1].isdigit()
+    return text in {"all", "*", "everything", "max"} or text.isdecimal() or (
+        text.endswith("k") and text[:-1].isdecimal()
     )
 
 
@@ -232,9 +234,12 @@ def parse_date(raw: str) -> datetime:
 
 
 def _parse_int(raw: str, name: str) -> int:
-    if not raw.isdigit():
-        raise WipeFilterError(f"`{name}` needs a whole number, got `{raw}`.")
-    return int(raw)
+    if raw.isdecimal():
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    raise WipeFilterError(f"{name} needs a whole number.")
 
 
 def parse_filters(
@@ -266,7 +271,7 @@ def parse_filters(
         for part in raw.split(","):
             part = part.strip()
             if not part:
-                continue
+                raise WipeFilterError("Provide a channel name or ID between commas.")
             channel_id = resolve_channel(part)
             if channel_id is None:
                 raise WipeFilterError(f"I couldn't find a channel called `{part}`.")
@@ -276,13 +281,11 @@ def parse_filters(
     for token in tokens:
         lowered = token.lower()
 
-        mention = CHANNEL_MENTION_PATTERN.match(token)
-        if mention:
-            filters.channel_ids.add(int(mention.group(1)))
-            continue
-        excluded = CHANNEL_MENTION_PATTERN.match(token[1:]) if token.startswith("-") else None
-        if excluded:
-            filters.exclude_channel_ids.add(int(excluded.group(1)))
+        channel = token.removeprefix("-")
+        mention = CHANNEL_MENTION_PATTERN.fullmatch(channel)
+        if mention or channel.startswith("#"):
+            ids = filters.exclude_channel_ids if token.startswith("-") else filters.channel_ids
+            ids.update({int(mention[1])} if mention else resolve_many(channel))
             continue
 
         if lowered in FLAG_ALIASES:
@@ -318,18 +321,13 @@ def parse_filters(
             filters.channel_ids |= resolve_many(value)
         elif key in {"not-in", "notin", "exclude", "skip", "-in"}:
             filters.exclude_channel_ids |= resolve_many(value)
-        elif key in {"has", "type", "only"}:
+        elif key in {"has", "type", "only", "no", "not", "without", "-has"}:
+            kinds = filters.types if key in {"has", "type", "only"} else filters.exclude_types
             for part in value.split(","):
                 canonical = TYPE_ALIASES.get(part.strip().lower())
                 if canonical is None:
-                    raise WipeFilterError(f"Unknown message type `{part}`.")
-                filters.types.add(canonical)
-        elif key in {"no", "not", "without", "-has"}:
-            for part in value.split(","):
-                canonical = TYPE_ALIASES.get(part.strip().lower())
-                if canonical is None:
-                    raise WipeFilterError(f"Unknown message type `{part}`.")
-                filters.exclude_types.add(canonical)
+                    raise WipeFilterError(f"Unknown message type {part!r}.")
+                kinds.add(canonical)
         elif key in {"contains", "word", "words", "keyword", "text", "has-text"}:
             filters.keywords.append(value.lower())
         elif key in {"-contains", "notcontains", "not-contains", "except", "keep"}:
@@ -339,16 +337,21 @@ def parse_filters(
                 raise WipeFilterError("Regex is too long (max 200 characters).")
             try:
                 filters.regex = re.compile(value, re.IGNORECASE)
-            except re.error as exc:
+            except (re.error, OverflowError, RecursionError) as exc:
                 raise WipeFilterError(f"Invalid regex: {exc}") from exc
         elif key in {"after", "since", "from"}:
             filters.after = parse_date(value)
         elif key in {"before", "until", "to"}:
             filters.before = parse_date(value)
-        elif key in {"newer", "last", "within", "recent"}:
-            filters.after = now - parse_duration(value)
-        elif key in {"older", "olderthan", "older-than"}:
-            filters.before = now - parse_duration(value)
+        elif key in {"newer", "last", "within", "recent", "older", "olderthan", "older-than"}:
+            try:
+                cutoff = now - parse_duration(value)
+            except OverflowError as exc:
+                raise WipeFilterError("This duration goes beyond the calendar range.") from exc
+            if key.startswith("older"):
+                filters.before = cutoff
+            else:
+                filters.after = cutoff
         elif key in {"minlen", "min", "minlength"}:
             filters.min_length = _parse_int(value, key)
         elif key in {"maxlen", "max", "maxlength"}:
@@ -568,10 +571,14 @@ async def scan_channels(
     filters = job.filters
     last_progress = 0.0
 
+    # (time, negative visit number) preserves the original stable tie order.
+    best: list[tuple[datetime, int, WipeMatch]] = []
+    cap = job.amount
+    if cap is not None and cap <= 0:
+        raise WipeFilterError("Amount must be positive.")
     for channel in channels:
         if job.cancelled:
             break
-        found_here = 0
         try:
             async for message in channel.history(
                 limit=filters.scan_limit_per_channel,
@@ -582,17 +589,28 @@ async def scan_channels(
                 if job.cancelled:
                     break
                 job.scanned += 1
+                # History is descending. Once even this timestamp cannot beat
+                # the kth match, no later message in this channel can either.
+                if cap is not None and len(best) == cap and message.created_at <= best[0][0]:
+                    break
                 author = getattr(message, "author", None)
-                if author is not None and author.id == job.target_id and message.id not in ignore_message_ids:
-                    if message_matches(message, filters):
-                        job.matches.append(WipeMatch(channel.id, message.id, message.created_at))
-                        found_here += 1
-                        # Per channel we walk newest-first, so once this channel has
-                        # `amount` matches, no older message here can make the global top-N.
-                        if job.amount is not None and found_here >= job.amount:
+                if (author is not None and author.id == job.target_id
+                        and message.id not in ignore_message_ids and message_matches(message, filters)):
+                    match = WipeMatch(channel.id, message.id, message.created_at)
+                    if cap is None:
+                        job.matches.append(match)
+                    else:
+                        item = (match.created_at, -job.scanned, match)
+                        if len(best) < cap:
+                            heapq.heappush(best, item)
+                        else:
+                            heapq.heapreplace(best, item)
+                        if len(best) == cap and match.created_at <= best[0][0]:
                             break
                 if progress is not None and time.monotonic() - last_progress >= progress_interval:
                     last_progress = time.monotonic()
+                    if cap is not None:
+                        job.matches = [item[2] for item in best]
                     await progress(job)
         except discord.Forbidden:
             job.skipped_channels.append(getattr(channel, "mention", str(channel)))
@@ -600,9 +618,10 @@ async def scan_channels(
             job.errors.append(f"{getattr(channel, 'mention', channel)}: {exc.status}")
         job.channels_done += 1
 
-    job.matches.sort(key=lambda m: m.created_at, reverse=True)
-    if job.amount is not None:
-        del job.matches[job.amount :]
+    if cap is None:
+        job.matches.sort(key=lambda m: m.created_at, reverse=True)
+    else:
+        job.matches = [item[2] for item in sorted(best, reverse=True)]
 
 
 async def delete_matches(
@@ -612,10 +631,20 @@ async def delete_matches(
     progress: ProgressCallback | None = None,
     progress_interval: float = 3.0,
     reason: str | None = None,
+    can_delete: Callable[[Any], bool] | None = None,
 ) -> None:
     """Delete everything in job.matches. Bulk-deletes recent ones, single-deletes the rest."""
+    if job.filters.preview_only or job.deleted or job.failed or job.phase in {"done", "cancelled"}:
+        return
+    if job.self_service and job.target_id != job.moderator_id:
+        raise WipeFilterError("You can only wipe your own messages with self-service.")
     job.phase = "deleting"
-    now = datetime.now(timezone.utc)
+
+    def allowed(channel: Any) -> bool:
+        if not job.cancelled and can_delete and not can_delete(channel):
+            job.cancel_event.set()
+        return not job.cancelled
+
     grouped: dict[int, list[WipeMatch]] = defaultdict(list)
     for match in job.matches:
         grouped[match.channel_id].append(match)
@@ -634,37 +663,31 @@ async def delete_matches(
         if channel is None:
             job.failed += len(matches)
             continue
-        recent = [m for m in matches if now - m.created_at < BULK_DELETE_MAX_AGE]
-        old = [m for m in matches if now - m.created_at >= BULK_DELETE_MAX_AGE]
-
-        for start in range(0, len(recent), BULK_CHUNK_SIZE):
-            if job.cancelled:
+        for start in range(0, len(matches), BULK_CHUNK_SIZE):
+            if not allowed(channel):
                 break
-            chunk = recent[start : start + BULK_CHUNK_SIZE]
-            try:
-                await channel.delete_messages(
-                    [discord.Object(id=m.message_id) for m in chunk], reason=reason
-                )
-                job.deleted += len(chunk)
-            except discord.NotFound:
-                # Some were already gone; fall back to one-by-one for this chunk.
-                old.extend(chunk)
-            except discord.HTTPException:
-                old.extend(chunk)
-            await maybe_progress()
-
-        for match in old:
-            if job.cancelled:
-                break
-            try:
-                await channel.get_partial_message(match.message_id).delete()
-                job.deleted += 1
-            except discord.NotFound:
-                job.deleted += 1  # already gone counts as done
-            except discord.Forbidden:
-                job.failed += 1
-            except discord.HTTPException:
-                job.failed += 1
-            await maybe_progress()
+            # Recompute age for every request. A long wipe may cross the bulk deadline.
+            cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE
+            recent, singles = [], []
+            for match in matches[start:start + BULK_CHUNK_SIZE]:
+                (recent if match.created_at > cutoff else singles).append(match.message_id)
+            if recent:
+                try:
+                    await channel.delete_messages([discord.Object(id=mid) for mid in recent], reason=reason)
+                    job.deleted += len(recent)
+                except discord.HTTPException:
+                    singles.extend(recent)
+                await maybe_progress()
+            for mid in singles:
+                if not allowed(channel):
+                    break
+                try:
+                    await channel.get_partial_message(mid).delete()
+                    job.deleted += 1
+                except discord.NotFound:
+                    job.deleted += 1  # already gone counts as done
+                except discord.HTTPException:
+                    job.failed += 1
+                await maybe_progress()
 
     job.phase = "cancelled" if job.cancelled else "done"

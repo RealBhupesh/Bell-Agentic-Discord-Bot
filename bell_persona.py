@@ -8,11 +8,9 @@ Summaries, moderation and Psych Support keep their own neutral prompts.
 from __future__ import annotations
 
 import codecs
-import json
-import os
 import re
-import tempfile
-from pathlib import Path
+
+from bell_state import OptOutSettings
 
 LEVELS = ("off", "light", "roast")
 DEFAULT_LEVEL = "roast"
@@ -79,7 +77,7 @@ WITHHELD = "I had a mean one ready, but it crossed a line, so you get nothing. A
 
 
 def normalize_level(value: str | None) -> str | None:
-    level = (value or "").strip().lower()
+    level = value.strip().lower() if isinstance(value, str) else ""
     return level if level in LEVELS else None
 
 
@@ -130,43 +128,16 @@ def check_reply(text: str) -> tuple[bool, str]:
     return True, ""
 
 
-class RoastSettings:
-    """Per-server roast level and per-user opt-outs, saved as one JSON file."""
+class RoastSettings(OptOutSettings):
+    """Per-server roast levels and per-user opt-outs."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.data: dict = {"levels": {}, "opt_out": {}}
-        self._load()
-
-    def _load(self) -> None:
-        try:
-            loaded = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if isinstance(loaded, dict):
-            levels = loaded.get("levels")
-            opt_out = loaded.get("opt_out")
-            if isinstance(levels, dict):
-                self.data["levels"] = {
-                    str(k): v for k, v in levels.items() if normalize_level(v)
-                }
-            if isinstance(opt_out, dict):
-                self.data["opt_out"] = {
-                    str(k): [int(u) for u in v if isinstance(u, int)]
-                    for k, v in opt_out.items()
-                    if isinstance(v, list)
-                }
-
-    def _save(self) -> bool:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self.data, handle, indent=2)
-            os.replace(tmp, self.path)
-            return True
-        except OSError:
-            return False
+    def _load_settings(self, stored: dict) -> None:
+        levels = stored.get("levels")
+        self.data["levels"] = {}
+        if isinstance(levels, dict):
+            for guild, value in levels.items():
+                if level := normalize_level(value):
+                    self.data["levels"][guild] = level
 
     def level(self, guild_id: int | None) -> str:
         return self.data["levels"].get(str(guild_id), DEFAULT_LEVEL)
@@ -176,15 +147,6 @@ class RoastSettings:
         if not normalized:
             return False
         self.data["levels"][str(guild_id)] = normalized
-        return self._save()
-
-    def opted_out(self, guild_id: int | None, user_id: int) -> bool:
-        return user_id in self.data["opt_out"].get(str(guild_id), [])
-
-    def set_opt_out(self, guild_id: int, user_id: int, value: bool) -> bool:
-        users = set(self.data["opt_out"].get(str(guild_id), []))
-        users.add(user_id) if value else users.discard(user_id)
-        self.data["opt_out"][str(guild_id)] = sorted(users)
         return self._save()
 
     def count_opted_out(self, guild_id: int | None, user_ids) -> int:
