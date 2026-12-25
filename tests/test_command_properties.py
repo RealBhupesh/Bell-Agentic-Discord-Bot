@@ -15,6 +15,21 @@ import bot
 
 
 class CommandProperties(unittest.TestCase):
+    @given(st.lists(st.text("abc  測試🙂", min_size=1, max_size=20).filter(str.strip), min_size=1, max_size=12))
+    @example(list("abcdefghij"))
+    def test_poll_reactions_are_valid_keycaps_matching_the_display(self, options):
+        poll = Obj(add_reaction=AsyncMock())
+        ctx = Obj(author="tester", send=AsyncMock(return_value=poll))
+        asyncio.run(bot.poll_command.callback(ctx, text="Question | " + " | ".join(options)))
+        if not 2 <= len(options) <= 10:
+            self.assertNotIn("embed", ctx.send.await_args.kwargs)
+            poll.add_reaction.assert_not_awaited()
+            return
+        expected = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"][:len(options)]
+        lines = ctx.send.await_args.kwargs["embed"].description.splitlines()[2:]
+        self.assertEqual(lines, [f"{e} {s.strip()}" for e, s in zip(expected, options)])
+        self.assertEqual([call.args[0] for call in poll.add_reaction.await_args_list], expected)
+
     @given(st.sampled_from([("automod", "automod"), ("autoloops", "auto_loops"), ("questmode", "quest_mode"),
                             ("modguard", "modguard"), ("engagementlimits", "engagement_limits"),
                             ("escalation", "moderation_escalation")]),

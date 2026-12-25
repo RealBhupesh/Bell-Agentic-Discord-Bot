@@ -425,7 +425,7 @@ DISCORD_MESSAGE_LINK_RE = re.compile(
     r"https?://(?:canary\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)",
     re.IGNORECASE,
 )
-POLL_EMOJIS = ["1ï¸âƒ£", "2ï¸âƒ£", "3ï¸âƒ£", "4ï¸âƒ£", "5ï¸âƒ£", "6ï¸âƒ£", "7ï¸âƒ£", "8ï¸âƒ£", "9ï¸âƒ£", "ðŸ”Ÿ"]
+POLL_EMOJIS = [f"{digit}\ufe0f\u20e3" for digit in range(1, 10)] + ["🔟"]
 
 # (guild_id, user_id) -> message timestamps for spam detection.
 SPAM_CACHE: dict[tuple[int, int], deque[float]] = defaultdict(lambda: deque(maxlen=20))
@@ -3875,8 +3875,8 @@ def role_gender_hint(role: discord.Role, guild_id: int) -> str | None:
     role_name_raw = role.name.lower().strip()
     role_name = normalize_role_name_for_gender(role.name)
 
-    female_symbols = ("â™€", "ðŸšº", "ðŸ‘§", "ðŸ‘©", "ðŸ©·", "ðŸŽ€", "ðŸ’–")
-    male_symbols = ("â™‚", "ðŸš¹", "ðŸ‘¦", "ðŸ‘¨", "ðŸ’™")
+    female_symbols = ("♀", "🚺", "👧", "👩", "🩷", "🎀", "💖")
+    male_symbols = ("♂", "🚹", "👦", "👨", "💙")
 
     if any(sym in role_name_raw for sym in female_symbols):
         return "female"
@@ -4653,7 +4653,7 @@ async def handle_welcome_concierge_dm(message: discord.Message) -> bool:
     )
 
     response = (
-        f"Perfect â€” I mapped your interests to **{tags}**.\n\n"
+        f"Perfect — I mapped your interests to **{tags}**.\n\n"
         f"Best channels for you in **{guild.name}**:\n{channel_lines}\n\n"
         f"{intro_line}\n"
         "Tip: use `&catchup 24` in a channel anytime to catch up quickly."
@@ -9256,7 +9256,7 @@ def get_user_quest_view(guild_id: int, user_id: int) -> tuple[str, list[str], in
         if done:
             completed_count += 1
             total_reward += reward
-        marker = "âœ…" if done else "â–«ï¸"
+        marker = "✅" if done else "▫️"
         lines.append(
             f"{marker} {quest.get('name', quest_id)} - `{current}/{target}` (+{reward} XP)"
         )
@@ -13569,23 +13569,23 @@ def generate_vibecheck_local(user_messages: list[str], replies_received: list[st
         social_energy = "low-key presence"
 
     return (
-        "ðŸ”¥ Vibe Check Result\n"
+        "🔥 Vibe Check Result\n"
         f"Mood: {chaos_percent}% {mood_label}\n"
         f"Dominant trait: {dominant_trait}\n"
         f"Roast level: {roast_level}\n"
         f"Social energy: {social_energy}\n\n"
-        "âš ï¸ For fun only."
+        "⚠️ For fun only."
     )
 
 
 def normalize_vibecheck_output(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
-        text = "ðŸ”¥ Vibe Check Result"
+        text = "🔥 Vibe Check Result"
     if "vibe check result" not in text.lower():
-        text = "ðŸ”¥ Vibe Check Result\n" + text
+        text = "🔥 Vibe Check Result\n" + text
     if "for fun only" not in text.lower():
-        text = text.rstrip() + "\n\nâš ï¸ For fun only."
+        text = text.rstrip() + "\n\n⚠️ For fun only."
     return text
 
 
@@ -13602,12 +13602,12 @@ async def generate_vibecheck_report(
         "2) No slurs, no hate, no protected-trait inferences.\n"
         "3) Keep each value concise (2-6 words).\n"
         "4) Return EXACTLY this format:\n"
-        "ðŸ”¥ Vibe Check Result\n"
+        "🔥 Vibe Check Result\n"
         "Mood: <0-100>% <descriptor>\n"
         "Dominant trait: <descriptor>\n"
         "Roast level: <descriptor>\n"
         "Social energy: <descriptor>\n"
-        "âš ï¸ For fun only.\n\n"
+        "⚠️ For fun only.\n\n"
         f"Target user: {member.display_name}\n"
         f"User messages analyzed: {len(user_messages)}\n"
         f"Replies considered: {len(replies_received)}\n\n"
@@ -13914,7 +13914,7 @@ async def run_catchup_for_channel(
             summary = generate_catchup_local_summary(transcript, hours)
 
         payload = (
-            f"â±ï¸ Catch-up for {channel.mention} (last `{hours}` hour(s), `{len(transcript)}` messages)\n"
+            f"⏱️ Catch-up for {channel.mention} (last `{hours}` hour(s), `{len(transcript)}` messages)\n"
             f"{summary}"
         )
         CATCHUP_CACHE[cache_key] = (time.monotonic(), payload)
@@ -13955,7 +13955,7 @@ async def run_server_insights(
             report = generate_server_insights_local(guild, hours, snapshot)
 
         payload = (
-            f"ðŸ“Š Server insights for **{guild.name}** (last `{hours}` hour(s))\n"
+            f"📊 Server insights for **{guild.name}** (last `{hours}` hour(s))\n"
             f"{report}"
         )
         INSIGHTS_CACHE[cache_key] = (time.monotonic(), payload)
@@ -14282,7 +14282,7 @@ async def maybe_run_daily_engagement_posts(guild: discord.Guild) -> None:
         icebreaker = random.choice(ICEBREAKER_PROMPTS)
         posted = await _send_automation_message(
             guild,
-            f"ðŸ§Š **Daily Icebreaker**\n{icebreaker}",
+            f"🧊 **Daily Icebreaker**\n{icebreaker}",
         )
         if posted:
             automation["icebreaker_day"] = day_key
@@ -14292,7 +14292,7 @@ async def maybe_run_daily_engagement_posts(guild: discord.Guild) -> None:
         challenge = random.choice(DAILY_CHALLENGES)
         posted = await _send_automation_message(
             guild,
-            f"ðŸŽ¯ **Daily Challenge**\n{challenge}\nUse `&daily` to track quest progress.",
+            f"🎯 **Daily Challenge**\n{challenge}\nUse `&daily` to track quest progress.",
         )
         if posted:
             automation["challenge_day"] = day_key
@@ -14330,7 +14330,7 @@ async def maybe_run_recap_nudge(guild: discord.Guild) -> None:
     target = active_channel if not AUTO_LOOP_HUB_CHANNEL_ONLY else None
     posted = await _send_automation_message(
         guild,
-        f"ðŸ§¾ **Mini Catch-up** (`#{active_channel.name}`)\n{recap}\nUse `&catchup 24` for full summary.",
+        f"🧾 **Mini Catch-up** (`#{active_channel.name}`)\n{recap}\nUse `&catchup 24` for full summary.",
         prefer_channel=target,
     )
     if posted:
@@ -15729,7 +15729,8 @@ async def poll_command(ctx: commands.Context, *, text: str) -> None:
         await ctx.send("You can add a maximum of `10` options.")
         return
 
-    lines = [f"{POLL_EMOJIS[i]} {opt}" for i, opt in enumerate(options)]
+    reactions = POLL_EMOJIS[:len(options)]
+    lines = [f"{emoji} {option}" for emoji, option in zip(reactions, options)]
     embed = discord.Embed(
         title="Poll",
         description=f"**{question}**\n\n" + "\n".join(lines),
@@ -15738,8 +15739,8 @@ async def poll_command(ctx: commands.Context, *, text: str) -> None:
     embed.set_footer(text=f"Poll by {ctx.author}")
 
     poll_message = await ctx.send(embed=embed)
-    for i in range(len(options)):
-        await poll_message.add_reaction(POLL_EMOJIS[i])
+    for emoji in reactions:
+        await poll_message.add_reaction(emoji)
 
 
 @bot.command(name="snipe")
@@ -15793,7 +15794,7 @@ async def rank_command(ctx: commands.Context, member: discord.Member | None = No
     week_pos, week_total = get_user_rank_position(ctx.guild, target.id, "weekly")
 
     await ctx.send(
-        f"ðŸ… **Rank for {target.display_name}**\n"
+        f"🏅 **Rank for {target.display_name}**\n"
         f"XP: `{snapshot['xp']}` (Rank: `{all_pos or '-'} / {all_total or '-'}`)\n"
         f"Daily XP: `{snapshot['daily_xp']}` (Rank: `{day_pos or '-'} / {day_total or '-'}`)\n"
         f"Weekly points: `{snapshot['weekly_points']}` (Rank: `{week_pos or '-'} / {week_total or '-'}`)\n"
@@ -15820,7 +15821,7 @@ async def leaderboard_command(ctx: commands.Context, mode: str = "alltime") -> N
         for idx, (_, name, score) in enumerate(rows, start=1)
     ]
     await ctx.send(
-        f"ðŸ“Š **{title} Leaderboard**\n" + "\n".join(lines)
+        f"📊 **{title} Leaderboard**\n" + "\n".join(lines)
     )
 
 
@@ -15831,7 +15832,7 @@ async def streak_command(ctx: commands.Context, member: discord.Member | None = 
     target = member or ctx.author
     snapshot = get_rank_snapshot(ctx.guild.id, target.id)
     await ctx.send(
-        f"ðŸ”¥ **Streak for {target.display_name}**\n"
+        f"🔥 **Streak for {target.display_name}**\n"
         f"Current streak: `{snapshot['streak']}` day(s)\n"
         f"Best streak: `{snapshot['best_streak']}` day(s)"
     )
@@ -15852,7 +15853,7 @@ async def daily_command(ctx: commands.Context) -> None:
         await ctx.send("No quests configured right now.")
         return
     await ctx.send(
-        f"ðŸ—“ï¸ **Daily Quests ({day_key})**\n"
+        f"🗓️ **Daily Quests ({day_key})**\n"
         + "\n".join(lines)
         + f"\n\nCompleted: `{completed_count}/{len(lines)}` | Potential reward: `{total_reward}` XP"
     )
@@ -15873,7 +15874,7 @@ async def quests_command(ctx: commands.Context) -> None:
         await ctx.send("No quests configured right now.")
         return
     await ctx.send(
-        f"ðŸ—“ï¸ **Daily Quests ({day_key})**\n"
+        f"🗓️ **Daily Quests ({day_key})**\n"
         + "\n".join(lines)
         + f"\n\nCompleted: `{completed_count}/{len(lines)}` | Potential reward: `{total_reward}` XP"
     )
@@ -15957,7 +15958,7 @@ async def event_command(
         "answers": answers,
     }
     await ctx.send(
-        f"ðŸŽ® **Event started:** `{chosen_type}` (duration: `{EVENT_DEFAULT_DURATION_MINUTES}` min)\n"
+        f"🎮 **Event started:** `{chosen_type}` (duration: `{EVENT_DEFAULT_DURATION_MINUTES}` min)\n"
         f"{prompt}\n\n"
         "Drop your replies in this channel to earn points."
     )
@@ -16050,7 +16051,7 @@ async def business_balance_command(ctx: commands.Context) -> None:
         context="balance_overview",
     )
     await ctx.send(
-        f"ðŸ’¼ **Business Balance - {ctx.author.display_name}**\n"
+        f"💼 **Business Balance - {ctx.author.display_name}**\n"
         f"Cash: `{_business_money(cash)}`\n"
         f"Debt: `{_business_money(debt)}`\n"
         f"Net worth: `{_business_money(net)}`\n"
@@ -16077,7 +16078,7 @@ async def business_dailyclaim_command(ctx: commands.Context) -> None:
         context="daily_claim",
     )
     await ctx.send(
-        f"âœ… Daily claim received: `{_business_money(amount)}` cash.\n"
+        f"✅ Daily claim received: `{_business_money(amount)}` cash.\n"
         f"Current claim streak: `{streak}` day(s).\n"
         f"{tip}"
     )
@@ -16595,7 +16596,7 @@ def business_plots_command(ctx: commands.Context) -> str:
         )
     if not lines:
         return "No open plots right now. Check property listings or auctions."
-    return "ðŸ˜ï¸ **Available Plots**\n" + "\n".join(lines)
+    return "🏘️ **Available Plots**\n" + "\n".join(lines)
 
 
 @bot.hybrid_command(name="buyplot")
@@ -16629,7 +16630,7 @@ def business_buy_plot_command(ctx: commands.Context, plot_id: str) -> str:
     )
     _mark_business_dirty()
     return (
-        f"âœ… You bought plot `{pid}` for `{_business_money(price)}` (+fee `{_business_money(fee)}`). "
+        f"✅ You bought plot `{pid}` for `{_business_money(price)}` (+fee `{_business_money(fee)}`). "
         f"Tx: `{tx_id}`"
     )
 
@@ -16669,7 +16670,7 @@ def business_upgrade_property_command(ctx: commands.Context, property_id: str) -
     )
     _mark_business_dirty()
     return (
-        f"ðŸ—ï¸ Upgraded `{pid}` to tier `{tier + 1}`.\n"
+        f"🏗️ Upgraded `{pid}` to tier `{tier + 1}`.\n"
         f"Upgrade spend: `{_business_money(total)}` | Tx: `{tx_id}`"
     )
 
@@ -16699,7 +16700,7 @@ def business_properties_command(
         )
     if not lines:
         return f"{target.display_name} does not own properties yet."
-    return f"ðŸ  **Properties - {target.display_name}**\n" + "\n".join(lines)
+    return f"🏠 **Properties - {target.display_name}**\n" + "\n".join(lines)
 
 
 @bot.hybrid_command(name="sellproperty")
@@ -16725,7 +16726,7 @@ def business_sell_property_command(ctx: commands.Context, property_id: str, pric
         "listed_ts": _business_now_ts(),
     }
     _mark_business_dirty()
-    return f"ðŸ·ï¸ Property `{pid}` listed for `{_business_money(price)}`."
+    return f"🏷️ Property `{pid}` listed for `{_business_money(price)}`."
 
 
 @bot.hybrid_command(name="buyproperty")
@@ -16767,7 +16768,7 @@ def business_buy_property_command(ctx: commands.Context, property_id: str) -> st
     )
     _mark_business_dirty()
     return (
-        f"âœ… You bought property `{pid}` for `{_business_money(price)}`.\n"
+        f"✅ You bought property `{pid}` for `{_business_money(price)}`.\n"
         f"Total spend: `{_business_money(total)}` | Tx: `{tx_id}`"
     )
 
@@ -16783,7 +16784,7 @@ def business_loan_command(ctx: commands.Context) -> str:
     net = _business_networth(ctx.author.id)
     if not active:
         return (
-            f"ðŸ’³ No active loans.\n"
+            f"💳 No active loans.\n"
             f"Debt: `{_business_money(debt)}` | Net worth: `{_business_money(net)}`"
         )
     lines = []
@@ -16794,7 +16795,7 @@ def business_loan_command(ctx: commands.Context) -> str:
             f"| status `{loan.get('status', 'current')}` | due in `{due_hours}h`"
         )
     return (
-        f"ðŸ’³ **Active Loans**\nDebt total: `{_business_money(debt)}`\n" + "\n".join(lines)
+        f"💳 **Active Loans**\nDebt total: `{_business_money(debt)}`\n" + "\n".join(lines)
     )
 
 
@@ -16849,7 +16850,7 @@ def business_debts_command(ctx: commands.Context, member: discord.Member | None 
             f"overdue `{int(loan.get('overdue_hours', 0))}h`"
         )
     return (
-        f"ðŸ“‰ **Debt Status - {target.display_name}**\n"
+        f"📉 **Debt Status - {target.display_name}**\n"
         f"Total debt: `{_business_money(debt)}`\n" + "\n".join(lines)
     )
 
@@ -17154,7 +17155,7 @@ def business_auctions_command(ctx: commands.Context) -> str:
             f"`{auction.get('id')}` {auction.get('asset_type')} `{auction.get('asset_ref')}` "
             f"x{auction.get('qty')} | bid `{_business_money(price)}` | `{left}m` left"
         )
-    return "ðŸ **Active Auctions**\n" + "\n".join(lines)
+    return "🏁 **Active Auctions**\n" + "\n".join(lines)
 
 
 @bot.hybrid_command(name="bizleaderboard")
@@ -17224,7 +17225,7 @@ async def business_profile_command(ctx: commands.Context, member: discord.Member
             context="profile_review",
         )
     await ctx.send(
-        f"ðŸ‘¤ **Business Profile - {target.display_name}**\n"
+        f"👤 **Business Profile - {target.display_name}**\n"
         f"Cash: `{_business_money(cash)}`\n"
         f"Net worth: `{_business_money(net)}`\n"
         f"Debt: `{_business_money(debt)}`\n"
@@ -17255,7 +17256,7 @@ def business_market_news_command(ctx: commands.Context) -> str:
         lines = ["- No recent events."]
     headline_line = f"\nAI mood: `{headline}`" if headline else ""
     return (
-        "ðŸ—žï¸ **Market News**\n"
+        "🗞️ **Market News**\n"
         + news
         + (f"\n{commodity_news}" if commodity_news else "")
         + (f"\n{crypto_news}" if crypto_news else "")
@@ -17285,7 +17286,7 @@ def business_ledger_command(ctx: commands.Context, member: discord.Member | None
             f"`{entry.get('id')}` `{entry.get('action')}` `{amount:+,.0f}` "
             f"user `{entry.get('user_id')}`"
         )
-    return "ðŸ“’ **Business Ledger (latest)**\n" + "\n".join(lines)
+    return "📒 **Business Ledger (latest)**\n" + "\n".join(lines)
 
 
 @bot.hybrid_group(name="bizadmin", invoke_without_command=True)
@@ -17302,14 +17303,14 @@ async def bizadmin_group(ctx: commands.Context) -> None:
 @_business_command(require_mod=True)
 def bizadmin_freeze(ctx: commands.Context, member: discord.Member) -> str:
     _business_set_user_frozen(member.id, True)
-    return f"ðŸ”’ Froze business account for {member.mention}."
+    return f"🔒 Froze business account for {member.mention}."
 
 
 @bizadmin_group.command(name="unfreeze")
 @_business_command(require_mod=True)
 def bizadmin_unfreeze(ctx: commands.Context, member: discord.Member) -> str:
     _business_set_user_frozen(member.id, False)
-    return f"ðŸ”“ Unfroze business account for {member.mention}."
+    return f"🔓 Unfroze business account for {member.mention}."
 
 
 @bizadmin_group.command(name="grant")
@@ -17965,7 +17966,7 @@ async def serverlore_command(ctx: commands.Context) -> None:
             print(f"[SERVERLORE ERROR] {error}")
             await ctx.send(friendly_ai_error(error))
             return
-    await send_chunked(ctx, f"ðŸ“œ **Server Lore**\n{lore}\n\nâš ï¸ For fun only.")
+    await send_chunked(ctx, f"📜 **Server Lore**\n{lore}\n\n⚠️ For fun only.")
 
 
 @bot.hybrid_command(name="replycraft")
@@ -18856,7 +18857,7 @@ async def lie_detector_command(
             print(f"[LIE_DETECTOR ERROR] {error}")
             await ctx.send(friendly_ai_error(error))
             return
-    await send_chunked(ctx, f"ðŸ•µï¸ **Lie Detector for {member.display_name}**\n{result}\n\nâš ï¸ For fun only.")
+    await send_chunked(ctx, f"🕵️ **Lie Detector for {member.display_name}**\n{result}\n\n⚠️ For fun only.")
 
 
 @bot.hybrid_command(name="futureme")
@@ -18894,7 +18895,7 @@ async def futureme_command(ctx: commands.Context) -> None:
             print(f"[FUTUREME ERROR] {error}")
             await ctx.send(friendly_ai_error(error))
             return
-    await send_chunked(ctx, f"ðŸ”® **FutureMe for {ctx.author.display_name}**\n{result}\n\nâš ï¸ For fun only.")
+    await send_chunked(ctx, f"🔮 **FutureMe for {ctx.author.display_name}**\n{result}\n\n⚠️ For fun only.")
 
 
 @bot.hybrid_command(name="rizzcoach")
@@ -18950,7 +18951,7 @@ async def rizzcoach_command(
             print(f"[RIZZCOACH ERROR] {error}")
             await ctx.send(friendly_ai_error(error))
             return
-    await send_chunked(ctx, f"ðŸ’¬ **RizzCoach ({normalized_style})**\n{result}")
+    await send_chunked(ctx, f"💬 **RizzCoach ({normalized_style})**\n{result}")
 
 
 @bot.hybrid_command(name="argument")
@@ -18979,7 +18980,7 @@ async def argument_command(ctx: commands.Context, *, topic: str) -> None:
     start_argument_session(ctx.channel.id, ctx.author.id, topic, side)
     await send_chunked(
         ctx,
-        f"âš”ï¸ **Argument Mode** ({side}) on **{topic}**\n"
+        f"⚔️ **Argument Mode** ({side}) on **{topic}**\n"
         f"{result}\n\n"
         "Reply with your points normally in this channel and I'll counter each one. "
         "Say `bell stop argument` to end.",
@@ -19035,7 +19036,7 @@ async def debate_command(ctx: commands.Context, member: discord.Member, *, topic
             return
     await send_chunked(
         ctx,
-        f"ðŸ›ï¸ **Debate Arena**: {ctx.author.mention} vs {member.mention}\nTopic: **{topic}**\n\n{result}",
+        f"🏛️ **Debate Arena**: {ctx.author.mention} vs {member.mention}\nTopic: **{topic}**\n\n{result}",
     )
 
 
