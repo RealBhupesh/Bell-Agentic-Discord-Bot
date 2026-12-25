@@ -63,10 +63,12 @@ class GuardProperties(unittest.TestCase):
     @given(st.one_of(st.floats(), st.text(), st.none(), st.integers()))
     @example(math.nan)
     @example(10**400)
+    @example(1.01)
+    @example(True)
     def test_model_scores_are_finite(self, value):
         risk = bot._ai_mod_risk_score(value)
         self.assertTrue(0 <= risk <= 1)
-        if isinstance(value, float) and not math.isfinite(value):
+        if isinstance(value, bool) or (isinstance(value, (float, int)) and not 0 <= value <= 1):
             self.assertEqual(risk, 0)
 
     @given(st.sets(st.sampled_from(bot.AI_MOD_ACTION_ORDER)))
@@ -131,6 +133,66 @@ class DiscordProperties(unittest.TestCase):
 
 
 class ProviderProperties(unittest.TestCase):
+    @given(st.dictionaries(st.text(max_size=8), st.text(max_size=40), max_size=8))
+    def test_first_json_result_is_isolated(self, response):
+        text = "Answer\n" + json.dumps(response) + '\n{"another": "result"}'
+        self.assertEqual(bot._extract_first_json_object(text), response)
+
+    @given(st.lists(st.integers(1, 7), min_size=1, max_size=12),
+           st.lists(st.one_of(st.integers(1, 9), st.integers(1, 9).map(str), st.floats(),
+                              st.sampled_from([True, False, "²", "1.5", None])), max_size=25))
+    @example([1, 2, 2, 3], [True, 2.5, 3, 3, 2, "2", "²"])
+    def test_ranking_is_a_stable_permutation(self, ids, ranking):
+        candidates = [dict(candidate_id=uid, index=i) for i, uid in enumerate(ids)]
+        expected = []
+        remaining = list(candidates)
+        for value in ranking:
+            if type(value) in (int, str) and str(value).isdecimal():
+                expected.extend(row for row in remaining if row["candidate_id"] == int(value))
+                remaining = [row for row in remaining if row["candidate_id"] != int(value)]
+        self.assertEqual(bot._apply_rank_order(candidates, ranking), expected + remaining)
+
+    @given(st.sampled_from(["groq", "openrouter"]), st.booleans(), st.booleans())
+    def test_only_shortlisted_ids_reach_the_ranking(self, provider, key, duo):
+        field = "ranked_ids" if duo else "ranked_user_ids"
+        payload = json.dumps({field: [True, 9, 2.5, 3, "2", 3, "²", float("inf"), "1"]})
+        with patch.multiple(bot, AI_PROVIDER=provider, GROQ_API_KEY="fake" if key else "",
+                            request_groq_completion=AsyncMock(return_value=payload),
+                            request_ai_completion=AsyncMock(return_value=payload)):
+            ranked = asyncio.run(bot._request_ranking(
+                [], [{"candidate_id": i} for i in (1, 2, 3)], name="test", field=field, model="m", fallbacks=[],
+            ))
+            self.assertEqual(ranked, [3, 2, 1])
+            request = bot.request_groq_completion if key else bot.request_ai_completion
+            options = request.await_args.kwargs
+            if provider == "groq" or key:
+                schema = options["response_format"]["json_schema"]["schema"]
+                self.assertEqual(schema["required"], [field, "summary"])
+            else:
+                self.assertIsNone(options.get("response_format"))
+
+    @given(st.sampled_from([1, 2, "2", 3, 8, 9, 2.1, True, "²", None, float("inf")]),
+           st.sampled_from([0.2, 0.8, 1.0, 100.0, float("nan"), True]))
+    def test_rejected_picks_cannot_lend_their_reason_or_confidence(self, picked, score):
+        members = [SimpleNamespace(id=i, display_name=str(i)) for i in range(1, 9)]
+        candidates = [dict(member=member, heuristic_score=100 if member.id == 1 else 85 if member.id in (2, 8) else 1)
+                      for member in members]
+        context = SimpleNamespace(target_samples=[], target_topics=[])
+        payload = json.dumps(dict(picked_user_id=picked, reason="model", confidence=score))
+        with patch.object(discord, "Member", SimpleNamespace), patch.multiple(
+            bot, GROQ_API_KEY="", request_ai_completion=AsyncMock(return_value=payload)
+        ):
+            result = asyncio.run(bot.rerank_aicrush_candidates_with_ai(
+                members[0], target_gender=None, context=context, candidates=candidates, direction="admirer",
+            ))
+        if type(picked) in (int, str) and picked in (1, 2, "2"):
+            expected = score if type(score) is float and 0 <= score <= 1 else 0
+            self.assertEqual(result, (int(picked), "model", expected))
+        else:
+            self.assertEqual(result, (None, "", 0.0))
+        value, band = bot._aicrush_confidence_from_pool(candidates, result[2])
+        self.assertEqual(band, "high" if value >= 0.8 else "medium" if value >= 0.58 else "low")
+
     @given(st.lists(st.sampled_from(["", " m ", "m", "a", "b ", " c"]), max_size=15), st.booleans())
     def test_model_order_and_deduplication(self, names, groq):
         provider = "groq" if groq else "openrouter"

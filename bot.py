@@ -362,12 +362,22 @@ BUSINESS_CAPITAL_GAINS_LONG_HOLD_DAYS = env_int("BUSINESS_CAPITAL_GAINS_LONG_HOL
 BUSINESS_INCOME_TAX_ENABLED = env_bool("BUSINESS_INCOME_TAX_ENABLED", True)
 
 
+def _unsigned(value: object) -> int | None:
+    """Accept decimal IDs (also used for hour and weekday keys) without lossy coercion."""
+    if type(value) is int:
+        return value if 0 <= value < 10**25 else None
+    if isinstance(value, str):
+        token = value.strip()
+        if len(token) <= 25 and token.isdecimal():
+            return int(token)
+    return None
+
+
 def parse_role_id_list(raw_values: object) -> set[int]:
     values = raw_values.split(",") if isinstance(raw_values, str) else raw_values
     if not isinstance(values, list):
         return set()
-    tokens = (str(raw).strip() for raw in values if type(raw) in (int, str))
-    return {int(token) for token in tokens if len(token) <= 25 and token.isdecimal()}
+    return {uid for value in values if (uid := _unsigned(value)) is not None}
 
 
 MALE_ROLE_IDS = parse_role_id_list(os.getenv("MALE_ROLE_IDS"))
@@ -1415,8 +1425,12 @@ def _ai_mod_normalize_action(raw: object) -> str:
     return text
 
 
-def _ai_mod_risk_score(raw: object) -> float:
-    return max(0.0, min(1.0, _finite_number(raw)))
+def _unit_score(raw: object) -> float:
+    value = _finite_number(raw)
+    return value if not isinstance(raw, bool) and 0 <= value <= 1 else 0.0
+
+
+_ai_mod_risk_score = _unit_score
 
 
 def _ai_mod_confidence_band(score: float) -> str:
@@ -5391,14 +5405,16 @@ def _aicrush_gender_compatibility_bonus(
     return -0.15
 
 
-def _aicrush_confidence_from_pool(candidates: list[dict[str, Any]]) -> tuple[float, str]:
+def _aicrush_confidence_from_pool(
+    candidates: list[dict[str, Any]], ai_confidence: float = 0.0
+) -> tuple[float, str]:
     if not candidates:
         return 0.0, "none"
     top = float(candidates[0].get("heuristic_score", 0.0))
     second = float(candidates[1].get("heuristic_score", 0.0)) if len(candidates) > 1 else 0.0
     dominance = top / max(0.1, top + second)
     evidence = min(1.0, float(candidates[0].get("evidence_density", 0.0)))
-    confidence = max(0.08, min(0.97, (dominance * 0.55) + (evidence * 0.45)))
+    confidence = max(_unit_score(ai_confidence), 0.08, min(0.97, dominance * 0.55 + evidence * 0.45))
     if confidence >= 0.8:
         band = "high"
     elif confidence >= 0.58:
@@ -5559,20 +5575,14 @@ async def build_aicrush_directional_candidate_pool(
     return ranked[: max(1, limit)], target_gender
 
 
-def _aicrush_rank_schema() -> dict[str, Any]:
+def _object_schema(name: str, **properties: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "json_schema",
         "json_schema": {
-            "name": "aicrush_pick",
+            "name": name,
             "schema": {
-                "type": "object",
-                "properties": {
-                    "picked_user_id": {"type": "integer"},
-                    "confidence": {"type": "number"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["picked_user_id", "confidence", "reason"],
-                "additionalProperties": False,
+                "type": "object", "properties": properties,
+                "required": list(properties), "additionalProperties": False,
             },
         },
     }
@@ -5589,12 +5599,8 @@ async def rerank_aicrush_candidates_with_ai(
     if len(candidates) < 2:
         return None, "", 0.0
 
-    allowed_ids = {
-        int(row["member"].id)
-        for row in candidates
-        if isinstance(row.get("member"), discord.Member)
-    }
-    if len(allowed_ids) < 2:
+    shortlist = [row for row in candidates[:7] if isinstance(row.get("member"), discord.Member)]
+    if len({row["member"].id for row in shortlist}) < 2:
         return None, "", 0.0
 
     target_para = lines_to_paragraph(
@@ -5602,11 +5608,9 @@ async def rerank_aicrush_candidates_with_ai(
         int(AICRUSH_MAX_CONTEXT_CHARS * 0.32),
     )
     candidate_chunks: list[str] = []
-    for row in candidates[:7]:
-        candidate = row.get("member")
-        if not isinstance(candidate, discord.Member):
-            continue
-        cid = int(candidate.id)
+    for row in shortlist:
+        candidate = row["member"]
+        cid = candidate.id
         candidate_para = lines_to_paragraph(
             row.get("samples", []),
             int(AICRUSH_MAX_CONTEXT_CHARS * 0.14),
@@ -5627,9 +5631,6 @@ async def rerank_aicrush_candidates_with_ai(
                 f"  candidate_context: {candidate_para or '(limited)'}"
             )
         )
-    if len(candidate_chunks) < 2:
-        return None, "", 0.0
-
     direction_instruction = (
         "Pick who the target member most likely has a crush on."
         if direction == "crush"
@@ -5668,7 +5669,10 @@ async def rerank_aicrush_candidates_with_ai(
                 temperature=0.1,
                 model_override=AICRUSH_RANK_MODEL or None,
                 fallback_models=AICRUSH_FALLBACK_MODELS,
-                response_format=_aicrush_rank_schema(),
+                response_format=_object_schema(
+                    "aicrush_pick", picked_user_id={"type": "integer"},
+                    confidence={"type": "number"}, reason={"type": "string"},
+                ),
                 include_fallback_notice=False,
             )
             payload = _extract_first_json_object(raw)
@@ -5691,18 +5695,14 @@ async def rerank_aicrush_candidates_with_ai(
     if not isinstance(payload, dict):
         return None, "", 0.0
 
-    try:
-        picked_id = int(payload.get("picked_user_id"))
-    except (TypeError, ValueError):
+    picked_id = _unsigned(payload.get("picked_user_id"))
+    chosen = _aicrush_pick_row(shortlist, picked_id)
+    if chosen["member"].id != picked_id:
+        # A rejected pick's explanation and confidence do not belong to the leader.
         return None, "", 0.0
-    if picked_id not in allowed_ids:
-        return None, "", 0.0
-    try:
-        confidence = max(0.0, min(1.0, float(payload.get("confidence", 0.0) or 0.0)))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    reason = " ".join(str(payload.get("reason", "")).split()).strip()[:260]
-    return picked_id, reason, confidence
+    reason = payload.get("reason")
+    reason = " ".join(reason.split())[:260] if isinstance(reason, str) else ""
+    return picked_id, reason, _unit_score(payload.get("confidence"))
 
 
 def _aicrush_pick_row(
@@ -6715,25 +6715,45 @@ def build_altfinder_candidate_pool(
     return candidates[: max(limit, ALTFINDER_MAX_RESULTS + 3)]
 
 
-def _altfinder_rank_schema() -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "altfinder_rank",
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "ranked_user_ids": {
-                        "type": "array",
-                        "items": {"type": "integer"},
-                    },
-                    "summary": {"type": "string"},
-                },
-                "required": ["ranked_user_ids", "summary"],
-                "additionalProperties": False,
-            },
-        },
-    }
+def _rank_ids(shortlist: list[dict[str, Any]], raw_ids: object) -> list[int]:
+    if not isinstance(raw_ids, list):
+        return []
+    available = {row["candidate_id"] for row in shortlist}
+    ordered = []
+    for value in raw_ids:
+        uid = _unsigned(value)
+        if uid in available:
+            ordered.append(uid)
+            available.remove(uid)
+    return ordered
+
+
+def _apply_rank_order(candidates: list[dict[str, Any]], ranked_ids: list[int]) -> list[dict[str, Any]]:
+    ranks = {uid: i for i, uid in enumerate(_rank_ids(candidates, ranked_ids))}
+    return sorted(candidates, key=lambda row: ranks.get(row["candidate_id"], len(ranks)))
+
+
+async def _request_ranking(
+    messages: list[dict[str, str]], shortlist: list[dict[str, Any]], *,
+    name: str, field: str, model: str, fallbacks: list[str],
+) -> list[int]:
+    options = dict(max_tokens=220, temperature=0.1, include_fallback_notice=False)
+    if GROQ_API_KEY or AI_PROVIDER == "groq":
+        options.update(
+            model_override=model or None, fallback_models=fallbacks,
+            response_format=_object_schema(
+                name, **{field: {"type": "array", "items": {"type": "integer"}}}, summary={"type": "string"},
+            ),
+        )
+    try:
+        if GROQ_API_KEY:
+            raw = await request_groq_completion(messages, **options)
+        else:
+            raw = await request_ai_completion(messages, policy_key=name, **options)
+    except Exception:
+        return []
+    payload = _extract_first_json_object(raw)
+    return _rank_ids(shortlist, payload.get(field)) if payload else []
 
 
 async def rerank_altfinder_candidates_with_ai(
@@ -6781,66 +6801,10 @@ async def rerank_altfinder_candidates_with_ai(
         },
         {"role": "user", "content": prompt},
     ]
-    try:
-        if GROQ_API_KEY:
-            raw = await request_groq_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.1,
-                model_override=ALTFINDER_RANK_MODEL or None,
-                fallback_models=ALTFINDER_FALLBACK_MODELS,
-                response_format=_altfinder_rank_schema(),
-                include_fallback_notice=False,
-            )
-        else:
-            raw = await request_ai_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.1,
-                policy_key="altfinder_rank",
-                model_override=(ALTFINDER_RANK_MODEL or None) if AI_PROVIDER == "groq" else None,
-                fallback_models=ALTFINDER_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-                response_format=_altfinder_rank_schema() if AI_PROVIDER == "groq" else None,
-                include_fallback_notice=False,
-            )
-        payload = _extract_first_json_object(raw)
-        if not isinstance(payload, dict):
-            return []
-        ranked_ids = payload.get("ranked_user_ids", [])
-        allowed_ids = {int(row["candidate_id"]) for row in shortlist}
-        output: list[int] = []
-        if isinstance(ranked_ids, list):
-            for item in ranked_ids:
-                try:
-                    candidate_id = int(item)
-                except (TypeError, ValueError):
-                    continue
-                if candidate_id in allowed_ids and candidate_id not in output:
-                    output.append(candidate_id)
-        return output
-    except Exception:
-        return []
-
-
-def _altfinder_apply_rank_order(
-    candidates: list[dict[str, Any]], ranked_user_ids: list[int]
-) -> list[dict[str, Any]]:
-    if not ranked_user_ids:
-        return list(candidates)
-    mapped = {int(row["candidate_id"]): row for row in candidates}
-    ordered: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for candidate_id in ranked_user_ids:
-        row = mapped.get(int(candidate_id))
-        if row is None:
-            continue
-        ordered.append(row)
-        seen.add(int(candidate_id))
-    for row in candidates:
-        candidate_id = int(row["candidate_id"])
-        if candidate_id not in seen:
-            ordered.append(row)
-    return ordered
+    return await _request_ranking(
+        messages, shortlist, name="altfinder_rank", field="ranked_user_ids",
+        model=ALTFINDER_RANK_MODEL, fallbacks=ALTFINDER_FALLBACK_MODELS,
+    )
 
 
 def annotate_altfinder_confidences(
@@ -7562,24 +7526,6 @@ def annotate_socialintel_duo_confidences(
         row["confidence_band"] = _socialintel_confidence_band(confidence)
 
 
-def _socialintel_rank_schema(name: str) -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": name,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "ranked_ids": {"type": "array", "items": {"type": "integer"}},
-                    "summary": {"type": "string"},
-                },
-                "required": ["ranked_ids", "summary"],
-                "additionalProperties": False,
-            },
-        },
-    }
-
-
 async def rerank_socialintel_duo_candidates_with_ai(
     target_member: discord.Member,
     *,
@@ -7619,66 +7565,10 @@ async def rerank_socialintel_duo_candidates_with_ai(
             + "\n".join(lines),
         },
     ]
-    try:
-        if GROQ_API_KEY:
-            raw = await request_groq_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.1,
-                model_override=SOCIALINTEL_RANK_MODEL or None,
-                fallback_models=SOCIALINTEL_FALLBACK_MODELS,
-                response_format=_socialintel_rank_schema("socialintel_duo_rank"),
-                include_fallback_notice=False,
-            )
-        else:
-            raw = await request_ai_completion(
-                messages,
-                max_tokens=220,
-                temperature=0.1,
-                policy_key="socialintel_duo_rank",
-                model_override=(SOCIALINTEL_RANK_MODEL or None) if AI_PROVIDER == "groq" else None,
-                fallback_models=SOCIALINTEL_FALLBACK_MODELS if AI_PROVIDER == "groq" else None,
-                response_format=_socialintel_rank_schema("socialintel_duo_rank") if AI_PROVIDER == "groq" else None,
-                include_fallback_notice=False,
-            )
-        payload = _extract_first_json_object(raw)
-        if not isinstance(payload, dict):
-            return []
-        ranked_ids: list[int] = []
-        allowed = {int(row["candidate_id"]) for row in shortlist}
-        raw_ids = payload.get("ranked_ids", [])
-        if isinstance(raw_ids, list):
-            for item in raw_ids:
-                try:
-                    candidate_id = int(item)
-                except (TypeError, ValueError):
-                    continue
-                if candidate_id in allowed and candidate_id not in ranked_ids:
-                    ranked_ids.append(candidate_id)
-        return ranked_ids
-    except Exception:
-        return []
-
-
-def _socialintel_apply_rank_order(
-    candidates: list[dict[str, Any]],
-    ranked_ids: list[int],
-) -> list[dict[str, Any]]:
-    if not ranked_ids:
-        return list(candidates)
-    mapped = {int(row["candidate_id"]): row for row in candidates}
-    ordered: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for candidate_id in ranked_ids:
-        row = mapped.get(int(candidate_id))
-        if row is None:
-            continue
-        ordered.append(row)
-        seen.add(int(candidate_id))
-    for row in candidates:
-        if int(row["candidate_id"]) not in seen:
-            ordered.append(row)
-    return ordered
+    return await _request_ranking(
+        messages, shortlist, name="socialintel_duo_rank", field="ranked_ids",
+        model=SOCIALINTEL_RANK_MODEL, fallbacks=SOCIALINTEL_FALLBACK_MODELS,
+    )
 
 
 async def collect_messageable_window(
@@ -8238,34 +8128,8 @@ def _socialintel_duo_reason_bits(guild: discord.Guild, row: dict[str, Any]) -> l
 
 
 def _socialintel_replycraft_schema(name: str) -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": name,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "safe_tone": {"type": "string"},
-                    "safe_reply": {"type": "string"},
-                    "playful_tone": {"type": "string"},
-                    "playful_reply": {"type": "string"},
-                    "bold_tone": {"type": "string"},
-                    "bold_reply": {"type": "string"},
-                    "confidence_note": {"type": "string"},
-                },
-                "required": [
-                    "safe_tone",
-                    "safe_reply",
-                    "playful_tone",
-                    "playful_reply",
-                    "bold_tone",
-                    "bold_reply",
-                    "confidence_note",
-                ],
-                "additionalProperties": False,
-            },
-        },
-    }
+    fields = ("safe_tone", "safe_reply", "playful_tone", "playful_reply", "bold_tone", "bold_reply", "confidence_note")
+    return _object_schema(name, **{field: {"type": "string"} for field in fields})
 
 
 async def _socialintel_message_neighborhood(
@@ -10187,20 +10051,14 @@ def _business_get_ai_dynamic(state: dict[str, Any] | None = None) -> dict[str, A
 
 
 def _extract_first_json_object(raw_text: str) -> dict[str, Any] | None:
-    text = (raw_text or "").strip()
-    if not text:
+    start = raw_text.find("{") if isinstance(raw_text, str) else -1
+    if start < 0:
         return None
-    match = re.search(r"\{[\s\S]*\}", text)
-    if not match:
-        return None
-    candidate = match.group(0).strip()
     try:
-        payload = json.loads(candidate)
-    except json.JSONDecodeError:
+        payload, _ = json.JSONDecoder().raw_decode(raw_text, start)
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(payload, dict):
-        return None
-    return payload
+    return payload if isinstance(payload, dict) else None
 
 
 def _build_business_local_tip(user_id: int) -> str:
@@ -19042,7 +18900,7 @@ async def duofind_command(ctx: commands.Context, member: discord.Member | None =
             target,
             candidates=candidate_pool,
         )
-        ranked_rows = _socialintel_apply_rank_order(candidate_pool, ranked_ids)[:SOCIALINTEL_MAX_RESULTS]
+        ranked_rows = _apply_rank_order(candidate_pool, ranked_ids)[:SOCIALINTEL_MAX_RESULTS]
 
     lines: list[str] = []
     for index, row in enumerate(ranked_rows[:5], start=1):
@@ -19370,10 +19228,8 @@ async def aicrush_command(ctx: commands.Context, member: discord.Member) -> None
 
             crush_row = _aicrush_pick_row(crush_pool, crush_pick_id)
             admirer_row = _aicrush_pick_row(admirer_pool, admirer_pick_id)
-            crush_confidence, crush_band = _aicrush_confidence_from_pool(crush_pool)
-            admirer_confidence, admirer_band = _aicrush_confidence_from_pool(admirer_pool)
-            crush_confidence = max(crush_confidence, crush_ai_conf)
-            admirer_confidence = max(admirer_confidence, admirer_ai_conf)
+            crush_confidence, crush_band = _aicrush_confidence_from_pool(crush_pool, crush_ai_conf)
+            admirer_confidence, admirer_band = _aicrush_confidence_from_pool(admirer_pool, admirer_ai_conf)
 
             crush_member = crush_row.get("member") if isinstance(crush_row, dict) else None
             admirer_member = admirer_row.get("member") if isinstance(admirer_row, dict) else None
@@ -19501,7 +19357,7 @@ async def altfinder_command(ctx: commands.Context, member: discord.Member) -> No
                 context=context,
                 candidates=candidate_pool,
             )
-            ranked_rows = _altfinder_apply_rank_order(candidate_pool, ranked_ids)
+            ranked_rows = _apply_rank_order(candidate_pool, ranked_ids)
             annotate_altfinder_confidences(ranked_rows, context.target_message_count)
             ranked_rows = ranked_rows[: max(ALTFINDER_MAX_RESULTS, 5)]
 
